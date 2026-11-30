@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.2] - 2026-11-30
+
+- Run CoWTracker, photometric stereo, and tiling with one command on a local or SSH GPU host.
+- Press View opens the processed data directly from the project folder.
+- Tracker setup and inference retry common cuDNN library version mismatches.
+
 ## [0.4.1] - 2026-11-24
 
 - Press View cloth resizes by dragging its edges while keeping the measured tile repeat.
