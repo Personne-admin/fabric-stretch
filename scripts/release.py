@@ -195,10 +195,14 @@ def smoke(stage: Path, gui: bool):
         run(executable(stage, "fabsim"), "validate", project, timeout=60)
         run(executable(stage, "fabsim"), "ps", project, "--force", "--jobs", "2", timeout=180)
         run(
-            executable(stage, "fabsim"),
-            "package",
+            sys.executable,
+            "-m",
+            "fabsim.process",
             project,
-            "--force",
+            project / "processed",
+            "--run-id",
+            "release-smoke",
+            "--staged",
             "--tiling-window-size",
             "8",
             "16",
@@ -213,6 +217,8 @@ def smoke(stage: Path, gui: bool):
         run(
             executable(stage, "press_snapshot"),
             project,
+            "--set",
+            "processed",
             "--relight",
             "--size",
             "320x240",
