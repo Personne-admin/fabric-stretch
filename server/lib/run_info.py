@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sys
+from pathlib import PurePosixPath
 from typing import Any
 
 SESSION_FILES = ("session.json", "frames.json", "force.json")
@@ -26,6 +27,9 @@ def role_images(run_dir: str, role: str) -> list[str]:
             continue
 
         for rel in (os.path.join("images", name), name):
+            path = PurePosixPath(rel)
+            if path.is_absolute() or ".." in path.parts or "\n" in rel or "\r" in rel:
+                continue
             if os.path.isfile(os.path.join(run_dir, rel)):
                 names.append(rel)
                 break
@@ -41,8 +45,11 @@ def cmd_inputs(args: argparse.Namespace) -> int:
         return 1
 
     files = [f for f in SESSION_FILES if os.path.isfile(os.path.join(args.run, f))]
+    if args.processing:
+        for role in ("diffuse", "ps_1", "ps_2", "ps_3"):
+            files.extend(role_images(args.run, role))
     with open(args.out, "w") as fh:
-        fh.write("\n".join(files + images) + "\n")
+        fh.write("\n".join(dict.fromkeys(files + images)) + "\n")
 
     print(len(images))
 
@@ -166,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run", required=True)
     p.add_argument("--role", required=True)
     p.add_argument("--out", required=True, help="file receiving one relative path per line")
+    p.add_argument("--processing", action="store_true", help="include diffuse and PS images")
     p.set_defaults(func=cmd_inputs)
 
     p = sub.add_parser("validate", help="check tracks.json against its run")

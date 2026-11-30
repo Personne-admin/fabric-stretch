@@ -1,6 +1,6 @@
 # Self-hosting the point tracker
 
-Run CoWTracker on your GPU machine and bring back `<run>/tracks.json` for packaging.
+Run CoWTracker and generate Press View data on your GPU machine.
 Read [NOTICE](../NOTICE) before setup; CoWTracker has a non-commercial licence.
 
 Tracking uploads one Python file, `src/fabsim/cowtracker_to_fabsim.py`, to the GPU host.
@@ -18,7 +18,7 @@ used if they write the [same format](formats.md#tracksjson).
 * About 15 GB of free disk under `TRACKER_ROOT` (torch about 6 GB, checkpoint about 4 GB).
 * On the GPU machine: `git`, `curl`, `sha256sum`, and Python meeting `TRACKER_PYTHON_VERSION`, with `venv`
   (docker mode: Docker with the NVIDIA container toolkit instead).
-* On your machine: Linux or WSL, bash >= 4.4, GNU coreutils, `ssh`, `rsync`, `python3`.
+* On your machine: Linux or WSL, bash >= 4.4, GNU coreutils, `flock`, `ssh`, `rsync`, `python3`.
   macOS needs a newer bash and GNU tools. `dry-run` also needs numpy and Pillow, for example the
   repository venv: `TRACKER_LOCAL_PYTHON=<repo>/.venv/bin/python`.
 
@@ -62,16 +62,12 @@ Set `TRACKER_MODE`, `TRACKER_ROOT` and `FABSIM_DATA_ROOT` in every mode. Also se
 From the repository root, after configuring `tracker.env`:
 
 ```bash
-server/fabsim-track dry-run my_dataset/warp_loading   # check inputs locally; no GPU needed
-server/fabsim-track setup                            # install on the chosen target
-server/fabsim-track status
-server/fabsim-track run my_dataset/warp_loading
-server/fabsim-track fetch my_dataset/warp_loading --run-id <id printed by run>
-server/fabsim-track validate my_dataset/warp_loading
+server/fabsim-track setup
+server/fabsim-track process path/to/project
 ```
 
-For a dataset, use `server/fabsim-track dataset my_dataset`. In local/Docker modes, `fetch`
-only places the already-local result in the run folder.
+The full processing command supports local and SSH modes. It brings back the tracks and
+[Press View data](pipeline.md). Use the individual commands below to run tracking by itself.
 
 ## Commands
 
@@ -83,6 +79,7 @@ only places the already-local result in the run folder.
 | `run <run> [--role R] [--grid-cols N --grid-rows N] [--gpu I] [--run-id ID] [--force] [-- args]` | Uploads and tracks one run. |
 | `fetch <run> --run-id ID [--no-place] [--refetch] [--force]` | Downloads the results and places `tracks.json` in the run directory. |
 | `validate <run> [--run-id ID \| --tracks FILE] [--any-points]` | Checks a result against its run, prints a JSON report. |
+| `process <project> [--run-id ID] [-- args]` | Tracks all loading/release pairs and generates PS and tiling on the target. |
 | `dataset <dataset> [run ...] [--run-id ID] [-- args]` | `run` + `fetch` + `validate` for every `*_loading` / `*_release` run. |
 
 `<run>` is relative to `FABSIM_DATA_ROOT` or absolute. Arguments after `--` go to the adapter;
@@ -132,7 +129,7 @@ moves old environments and checkpoints aside.
    unless `--force` is given.
 4. Download the checkpoint resumably, verify SHA256 and write a `.sha256` file. A bad hash
    leaves a `.mismatch` file and fails setup.
-5. Test GPU convolution and imports. If cuDNN fails, `TRACKER_CUDNN_PREFIX` allows a separate install.
+5. Test GPU convolution and imports. The GPU check runs a real convolution.
 6. Track three synthetic frames on a 4 × 4 grid; require reference error below 2 px.
    `--skip-smoke` skips this check.
 7. Write `env.lock` (pip freeze) and `setup.json` (versions and hardware).
@@ -164,7 +161,7 @@ To check GPU access: `docker run --rm --gpus all <base image> nvidia-smi`.
 | --- | --- |
 | Cannot reach SSH host | Try `ssh <host> true`. Check VPN, jump host and loaded key. For repeated 2FA, open a `ControlMaster` session with `ControlPersist` first. |
 | Driver too old | Match `TORCH_INDEX_URL` to the driver and adjust `TRACKER_MIN_DRIVER`. |
-| cuDNN/libcublas error | Conflicting CUDA libraries. Set a per-host `TRACKER_CUDNN_PREFIX` and rerun setup, or install cuDNN separately and set `TRACKER_LD_LIBRARY_PATH`. |
+| cuDNN/libcublas error | For a cuDNN version mismatch, setup and tracking retry without the inherited library path, then try the cuDNN v7 API if the mismatch persists. Explicit tracker library paths are kept. If retries fail, set `TRACKER_CUDNN_PREFIX` to a complete cuDNN installation compatible with the configured PyTorch and CUDA build. |
 | CUDA unavailable | Check `nvidia-smi`, `TRACKER_GPU`, and the NVIDIA container toolkit in Docker mode. |
 | Checkpoint hash mismatch | Check `CHECKPOINT_REVISION` and `CHECKPOINT_URL`. For different weights, set their SHA256 explicitly. |
 | Cannot import CoWTracker | Rerun setup to initialise submodules and install matching xformers. |

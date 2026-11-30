@@ -21,6 +21,8 @@ source "$LIB_DIR/target.sh"
 source "$LIB_DIR/run.sh"
 # shellcheck source=lib/setup.sh
 source "$LIB_DIR/setup.sh"
+# shellcheck source=lib/process.sh
+source "$LIB_DIR/process.sh"
 
 usage() {
 	cat <<'TEXT'
@@ -34,6 +36,7 @@ commands:
   fetch    <run>      download the results of one run and place tracks.json
   validate <run>      check a result against the run (frames, points, reference error)
   dataset  <dataset>  run + fetch + validate every <orientation>_loading/_release run
+  process  <project>  track, generate PS and tiles on the target, and fetch the results
   help [command]      this text, or details of one command
 
 global options:
@@ -116,6 +119,19 @@ if they were given after "--" use --any-points. Prints a JSON report; exit
 status 1 when invalid.
 TEXT
 		;;
+	process)
+		cat <<'TEXT'
+usage: fabsim-track [--mode local|ssh] process <project> [--run-id ID] [--force]
+                     [--gpu I] [--grid-cols N] [--grid-rows N]
+                     [--tiling-window-size H W] [--tiling-shift N]
+                     [--tiling-interp-dist N] [-- adapter args]
+
+Tracks each loading/release pair, then generates Press View textures, normals
+and seams on the tracking machine. Fetches the output to <project>/processed
+and places tracks.json in each run. Use the same --run-id to resume tracking
+or a new run ID after changing the capture or the tracking settings.
+TEXT
+		;;
 	dataset)
 		cat <<'TEXT'
 usage: fabsim-track dataset <dataset> [run ...] [--role R] [--grid-cols N]
@@ -171,7 +187,7 @@ help | -h | --help)
 	if [[ $# -gt 0 ]]; then usage_command "$1"; else usage; fi
 	exit 0
 	;;
-setup | status | run | fetch | dataset | dry-run | validate) ;;
+setup | status | run | fetch | dataset | process | dry-run | validate) ;;
 *)
 	usage >&2
 	die "unknown command: $COMMAND"
@@ -189,7 +205,7 @@ done
 
 load_config
 case "$COMMAND" in
-setup | status | run | fetch | dataset)
+setup | status | run | fetch | dataset | process)
 	validate_config
 	init_target
 	;;
@@ -203,4 +219,5 @@ run) cmd_run "$@" ;;
 fetch) cmd_fetch "$@" ;;
 validate) cmd_validate "$@" ;;
 dataset) cmd_dataset "$@" ;;
+process) cmd_process "$@" ;;
 esac

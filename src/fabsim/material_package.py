@@ -330,9 +330,9 @@ def read_rgb(path: Path) -> np.ndarray:
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
 
-def load_run(run: dataset.Run) -> RunData:
+def load_run(run: dataset.Run, track_file: Path | None = None) -> RunData:
     path = run.path
-    tracks, tracker_ref, cols, rows = grid_frames(path / "tracks.json")
+    tracks, tracker_ref, cols, rows = grid_frames(track_file or path / "tracks.json")
     frames_doc = json.loads((path / "frames.json").read_text())
     forces = dataset.load_force(path)
     usable, untracked, no_force = [], 0, []
@@ -865,8 +865,11 @@ def build_orientation(
     diagnostics: Path | None = None,
     tare_states: int = TARE_STATES,
     ps_gains: str = "per-state",
+    track_files: dict[str, Path] | None = None,
 ) -> tuple[dict, dict[Path, dict]]:
-    loading, release = load_run(runs["loading"]), load_run(runs["release"])
+    track_files = track_files or {}
+    loading = load_run(runs["loading"], track_files.get(runs["loading"].name))
+    release = load_run(runs["release"], track_files.get(runs["release"].name))
     registration = register_orientation(loading, release)
     report: dict = {"status": "built", "atlas": registration.atlas()}
     warnings: list[str] = []
@@ -1081,6 +1084,8 @@ def build(
     force: bool = False,
     tare_states: int = TARE_STATES,
     ps_gains: str = "per-state",
+    track_files: dict[str, Path] | None = None,
+    manifest_name: str = "package.json",
 ) -> dict:
     if ps_gains not in ("per-state", "reference"):
         raise ValueError(f"ps_gains must be 'per-state' or 'reference', not {ps_gains!r}")
@@ -1134,9 +1139,10 @@ def build(
                 diagnostics,
                 tare_states,
                 ps_gains,
+                track_files,
             )
             for directory, metadata in written.items():
-                (directory / "package.json").write_text(json.dumps(metadata, indent=2) + "\n")
+                (directory / manifest_name).write_text(json.dumps(metadata, indent=2) + "\n")
         except (OSError, KeyError, ValueError) as exc:
             _clear(untiled, tiled, diagnostics)
             report["orientations"][orientation] = {

@@ -16,16 +16,12 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
-# Bumped whenever the adapter's behaviour or output schema changes
 ADAPTER_VERSION = "1.1.0"
 
-# Environment variables the front end (``server/fabsim-track``) sets so the
-# provenance can name things this file cannot discover by itself.
 ENV_ADAPTER_COMMIT = "FABSIM_ADAPTER_COMMIT"
 ENV_RUN_KEY = "FABSIM_RUN_KEY"
 ENV_CHECKPOINT_SHA256 = "COWTRACKER_CHECKPOINT_SHA256"
 
-# Upstream model/API identity this adapter was implemented against.
 COWTRACKER_REPO = "https://github.com/facebookresearch/cowtracker"
 COWTRACKER_COMMIT = "1454f20045d3b514e5b8417907152677f3dba621"
 COWTRACKER_MODEL_REPO = "facebook/cowtracker"
@@ -34,7 +30,6 @@ COWTRACKER_MODEL_FILENAME = "cowtracker_model.pth"
 FABSIM_TRACKS_FORMAT = "fabsim-tracks"
 FABSIM_TRACKS_VERSION = 1
 
-# Upstream demo defaults (H, W) = (336, 560).
 DEFAULT_INFERENCE_WIDTH = 560
 DEFAULT_INFERENCE_HEIGHT = 336
 DEFAULT_REFERENCE_ERROR_LIMIT = 2.0
@@ -504,6 +499,7 @@ def collect_runtime_info(torch_mod: Any, device: str) -> dict[str, Any]:
     }
     if device == "cuda":
         info["cudnn"] = torch_mod.backends.cudnn.version()
+        info["cudnn_v8_disabled"] = os.environ.get("TORCH_CUDNN_V8_API_DISABLED") == "1"
         info["gpu"] = torch_mod.cuda.get_device_name(0)
 
     return info

@@ -1,7 +1,7 @@
 # Press View
 
 Press a bar into the measured fabric, scrub through its stretch states, or relight it.
-Build a package with [the pipeline](pipeline.md) first, or open `examples/demo`.
+Process the project with [the tracker](pipeline.md) first, or open `examples/demo`.
 
 ## Getting started
 
@@ -68,10 +68,11 @@ The viewer searches the project folder in this order:
 
 | Set | Tiled | Untiled |
 | --- | --- | --- |
+| Processed | `processed/tiled/` | `processed/untiled/` |
 | `v3` | `material_package_v3/` | `material_package_v3_untiled/` |
 | `legacy v2` | `material_package/` | `material_package_untiled/` |
 
-Each orientation is a subfolder with a usable `package.json`; `warp` and `weft` appear first,
+Each orientation is a subfolder with `processing.json` or a legacy `package.json`; `warp` and `weft` appear first,
 then the rest alphabetically. `tiling.enabled` determines the variant, regardless of folder name.
 The first usable set is selected. Missing variants are disabled; invalid packages are listed
 as skipped. See [format checks](formats.md#what-the-viewer-requires) and
@@ -199,7 +200,7 @@ cargo run --release -p fabric-viewer --example press_snapshot -- <project> [opti
 | --- | --- | --- |
 | `--out FILE` | `press_snapshot.png` | output PNG |
 | `--size WxH` | `1200x700` | image size (16 to 8192 per side) |
-| `--set v3\|v2` | newest set | package set |
+| `--set processed\|v3\|v2` | newest set | package set |
 | `--orientation NAME` | first discovered | e.g. `warp` |
 | `--branch loading\|release` | `loading` | |
 | `--force N` | | drive by the strip tension in newtons (needs a force fit; an error otherwise) |
@@ -215,7 +216,7 @@ cargo run --release -p fabric-viewer --example press_snapshot -- <project> [opti
 | `--gpu` | off | render with the GPU shaders on an offscreen target; error if no adapter |
 | `-h`, `--help` | | usage |
 
-Note that `--force` here is a tension in newtons, unlike `--force` of `fabsim package`.
+The snapshot command takes `--force` in newtons.
 
 The command prints the state and output path.
 

@@ -16,7 +16,7 @@ To rebuild just the derived files (copy the demo first if experimenting):
 
 ```sh
 fabsim ps examples/demo --force
-fabsim package examples/demo --force --tiling-window-size 8 16 --tiling-shift 3 --tiling-interp-dist 1
+python -m fabsim.material_package examples/demo --force --tiling-window-size 8 16 --tiling-shift 3 --tiling-interp-dist 1
 ```
 
 The default tiling window is too large for this demo. Force-quality warnings are expected.

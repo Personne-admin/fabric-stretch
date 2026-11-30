@@ -1,6 +1,6 @@
 # Texture tiling: Python port of MATLAB `findTile`
 
-Python port of SightTex's MATLAB `findTile` (2022), used by `fabsim package`.
+Python port of SightTex's MATLAB `findTile` (2022), used to generate tiled Press View textures.
 Generated with an LLM and reviewed by a human; not yet compared numerically with MATLAB.
 
 ## Signature and semantics
@@ -23,7 +23,7 @@ resolved parameters.
   **0-based** `top` and `left`.
 * `guidance_images`: image **arrays** (not indices) of the same size. The search
   (`automaticCoordinatesForMaxTile`, `findPaths`) uses them instead of `images`, the blend still runs
-  on `images`. In `fabsim package` they are given as state indices (loading states first, then release)
+  on `images`. In the legacy demo builder they are given as state indices (loading states first, then release)
   and mapped to arrays.
 * Output `area`: `[top, left, height, width]`, **1-based**, MATLAB convention. The returned tile is one
   row and one column smaller than this area. Tile pixel (0, 0) is atlas pixel `(left - 1, top - 1)`.

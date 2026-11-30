@@ -247,7 +247,7 @@ impl Default for PackageStore {
 }
 
 fn manifest_stamp(dir: &Path) -> Option<SystemTime> {
-    std::fs::metadata(dir.join("package.json"))
+    std::fs::metadata(crate::material_package::manifest_path(dir))
         .and_then(|m| m.modified())
         .ok()
 }

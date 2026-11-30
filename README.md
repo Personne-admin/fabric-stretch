@@ -38,25 +38,18 @@ cargo run --release -p fabric-viewer --example press_snapshot -- examples/demo \
 
 ## Process a measurement
 
-Install with Python 3.10 or newer:
+Configure the [tracker environment](docs/self_hosting_tracker.md#configuration), then run setup
+once on the machine with the GPU. Use `--mode ssh` with `TRACKER_SSH_HOST` for a remote GPU.
 
 ```sh
-python -m venv .venv
-. .venv/bin/activate
-pip install -e .
+server/fabsim-track --mode local setup
+server/fabsim-track --mode local process path/to/project
+cargo run --release -p fabric-viewer -- path/to/project
 ```
 
-Record with `fabsim rig`, [track the points](docs/self_hosting_tracker.md), then build:
-
-```sh
-fabsim validate <project>
-fabsim ps <project>           # optional; writes per-run maps
-fabsim package <project>
-fabsim validate-package <project>
-cargo run --release -p fabric-viewer -- <project>
-```
-
-To rebuild the demo, use its [smaller tiling settings](examples/demo/README.md#regenerate).
+The process command tracks every loading/release pair, generates photometric stereo (PS) and
+tiling data on the tracking machine, and puts the results in the project for **View > Press View**.
+See the [processing guide](docs/pipeline.md) for outputs and retry options.
 
 ## Documentation
 

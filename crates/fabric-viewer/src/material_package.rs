@@ -10,7 +10,7 @@ pub const FORMAT: &str = "fabsim-material-rgb";
 
 /// Hover text of the Relight toggle for packages without photometric layers.
 pub const NO_PHOTOMETRIC_NOTE: &str =
-    "No photometric layers in this package \u{2014} rebuild with `fabsim package`";
+    "No photometric layers. Process a capture with photometric-stereo images to enable relighting.";
 
 /// Measured branch of the hysteresis loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -212,6 +212,15 @@ impl LoadProgress {
     }
 }
 
+pub(crate) fn manifest_path(dir: &Path) -> PathBuf {
+    let processed = dir.join("processing.json");
+    if processed.is_file() {
+        processed
+    } else {
+        dir.join("package.json")
+    }
+}
+
 impl MaterialPackage {
     /// Reads and validates the package in `root`.
     pub fn load(root: &Path) -> Result<Self, String> {
@@ -220,7 +229,7 @@ impl MaterialPackage {
 
     pub fn load_with_progress(root: &Path, progress: &LoadProgress) -> Result<Self, String> {
         progress.check_cancelled()?;
-        let manifest_path = root.join("package.json");
+        let manifest_path = manifest_path(root);
         let bytes = std::fs::read(&manifest_path)
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
         let manifest: Manifest = serde_json::from_slice(&bytes)
@@ -520,7 +529,7 @@ fn inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
 
 fn unsupported_version(version: u64) -> String {
     format!(
-        "unsupported material package version {version} (this viewer reads 2 and 3; rebuild with `fabsim package`)"
+        "unsupported material package version {version} (this viewer reads 2 and 3; process the capture with `server/fabsim-track process`)"
     )
 }
 
@@ -708,7 +717,7 @@ impl ForceFit {
     }
 }
 
-/// A pair of package folders written by the same `fabsim package` generation.
+/// A pair of texture variants written by the same processing workflow.
 struct SetDef {
     id: &'static str,
     label: &'static str,
@@ -716,8 +725,14 @@ struct SetDef {
     untiled: &'static str,
 }
 
-/// Package sets in priority order: version 3 first, then the legacy version 2 folders.
-const SET_DEFS: [SetDef; 2] = [
+/// Current processing output followed by older material package folders.
+const SET_DEFS: [SetDef; 3] = [
+    SetDef {
+        id: "processed",
+        label: "Processed",
+        tiled: "processed/tiled",
+        untiled: "processed/untiled",
+    },
     SetDef {
         id: "v3",
         label: "v3",
@@ -881,15 +896,16 @@ enum Peek {
 }
 
 fn peek(dir: &Path) -> Peek {
-    let path = dir.join("package.json");
+    let path = manifest_path(dir);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Peek::Absent,
-        Err(e) => return Peek::Broken(format!("package.json cannot be read ({e})")),
+        Err(e) => return Peek::Broken(format!("{name} cannot be read ({e})")),
     };
     let manifest: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(manifest) => manifest,
-        Err(e) => return Peek::Broken(format!("package.json is not valid JSON ({e})")),
+        Err(e) => return Peek::Broken(format!("{name} is not valid JSON ({e})")),
     };
     let format = manifest.get("format").and_then(|f| f.as_str());
     if format != Some(FORMAT) {
@@ -898,7 +914,7 @@ fn peek(dir: &Path) -> Peek {
     match manifest.get("version").and_then(|v| v.as_u64()) {
         Some(2 | 3) => {}
         Some(other) => return Peek::Broken(unsupported_version(other)),
-        None => return Peek::Broken("package.json has no version number".into()),
+        None => return Peek::Broken(format!("{name} has no version number")),
     }
     Peek::Package {
         tiled: manifest
@@ -1317,12 +1333,35 @@ mod tests {
             let dir = root.join(folder).join(orientation);
             std::fs::create_dir_all(&dir).unwrap();
             let manifest = serde_json::json!({
-                "format": FORMAT, "version": if folder.contains("v3") { 3 } else { 2 },
+                "format": FORMAT, "version": if folder.contains("v3") || folder.starts_with("processed/") { 3 } else { 2 },
                 "tiling": {"enabled": tiled},
             });
             std::fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn processed_variants_are_discovered_before_legacy_packages() {
+        let root = project_with_sets(
+            "processed",
+            &[
+                ("processed/tiled", "warp", true),
+                ("processed/untiled", "warp", false),
+                ("material_package_v3", "warp", true),
+            ],
+        );
+        for variant in ["tiled", "untiled"] {
+            let dir = root.join("processed").join(variant).join("warp");
+            std::fs::rename(dir.join("package.json"), dir.join("processing.json")).unwrap();
+        }
+        let sets = discover(&root).sets;
+        assert_eq!(sets[0].id, "processed");
+        let warp = sets[0].orientation("warp").unwrap();
+        assert_eq!(warp.tiled, Some(root.join("processed/tiled/warp")));
+        assert_eq!(warp.untiled, Some(root.join("processed/untiled/warp")));
+        assert_eq!(sets[1].id, "v3");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

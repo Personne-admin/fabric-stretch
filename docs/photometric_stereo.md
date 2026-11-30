@@ -79,9 +79,8 @@ This assumes the cloth faces the camera on average. Configured `gains` override 
 Otherwise:
 
 * `fabsim ps`: per frame (`gains_mode: per-frame`), recorded in the manifest.
-* `fabsim package`: for every state (`--ps-gains per-state`, the default; recorded as
-  `branches.<branch>[].ps_gains`) or once on the loading reference frame (`--ps-gains reference`, recorded as
-  `gains_mode: fixed`).
+* Press View processing estimates gains for every state and records them in
+  `branches.<branch>[].ps_gains`.
 
 ### Colour albedo
 
@@ -105,7 +104,7 @@ Those references define the encoding, decoding and rounding rules.
 * `fabsim ps`: the 99.9th percentile of the brightest channel over the support, measured on the
   loading reference frame and shared by both runs of the orientation. The reference is the
   tracker's reference frame if it has PS images, otherwise the first frame with them.
-* `fabsim package`: measured over **all states of both branches**, on the atlas and on the tile if
+* Press View processing uses a scale measured over **all states of both branches**, on the atlas and on the tile if
   tiled: the smallest value that at most 0.1 % of the brightest-channel pixels of any state exceed,
   plus 0.1 % headroom. One scale for the package keeps the albedo comparable between states, and the
   build report lists the clipped fraction actually reached (about 0.001 on real data).

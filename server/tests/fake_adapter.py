@@ -57,6 +57,14 @@ def main() -> int:
         ],
     }
 
+    fixture = os.environ.get("FAKE_ADAPTER_TRACKS")
+    if fixture:
+        run_name = os.path.basename(args.run_dir)
+        with open(os.path.join(fixture, f"{run_name}.json")) as fh:
+            expected = json.load(fh)
+        doc["frames"] = expected["frames"]
+        doc["provenance"].update(expected["provenance"])
+
     os.makedirs(os.path.dirname(args.output), exist_ok=True)
     with open(args.output, "w") as fh:
         json.dump(doc, fh)

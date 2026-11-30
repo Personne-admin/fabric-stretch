@@ -39,4 +39,4 @@ def test_other_import_errors_are_not_hidden(monkeypatch):
     )
 
     with pytest.raises(ModuleNotFoundError):
-        cli.main(["package"])
+        cli.main(["ps"])

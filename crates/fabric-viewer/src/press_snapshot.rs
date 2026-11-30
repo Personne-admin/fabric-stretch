@@ -12,12 +12,12 @@ use std::path::PathBuf;
 pub const USAGE: &str = "\
 usage: press_snapshot <project> [options]
 
-Renders the Press View of a project (the folder holding material_package_v3*/ or material_package*/)
+Renders the Press View of a project with processed outputs or legacy material packages
 to a PNG, without a window.
 
   --out FILE            output PNG (default press_snapshot.png)
   --size WxH            image size in pixels (default 1200x700)
-  --set v3|v2           package set (default: the newest the project has)
+  --set processed|v3|v2  output set (default: the newest the project has)
   --orientation NAME    orientation, e.g. warp or weft (default: the first discovered)
   --branch NAME         loading (default) or release
   --force N             drive by the strip tension in newtons (through the force fit)
@@ -113,7 +113,7 @@ impl SnapshotOptions {
                         parse(h).ok_or_else(|| format!("--size: bad height in {value:?}"))?,
                     ];
                 }
-                "--set" => o.set = Some(args.next().ok_or("--set needs v3 or v2")?),
+                "--set" => o.set = Some(args.next().ok_or("--set needs processed, v3 or v2")?),
                 "--orientation" => {
                     o.orientation = Some(args.next().ok_or("--orientation needs a name")?)
                 }
@@ -180,7 +180,7 @@ pub fn render(options: &SnapshotOptions) -> Result<(RgbaImage, String), String> 
             .ok_or_else(|| format!("{}: no package set {id:?}", options.project.display()))?,
         None => sets.first().ok_or_else(|| {
             let mut message = format!(
-                "{}: no material package (looked for material_package_v3 and material_package)",
+                "{}: no Press View data (looked for processed outputs and legacy material packages)",
                 options.project.display()
             );
             for problem in &found.problems {
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn missing_things_are_reported() {
         let mut o = SnapshotOptions::new(std::env::temp_dir().join("press_snapshot_nothing_here"));
-        assert!(render(&o).unwrap_err().contains("no material package"));
+        assert!(render(&o).unwrap_err().contains("no Press View data"));
         o = SnapshotOptions::new(demo_project());
         o.orientation = Some("weft".into());
         assert!(render(&o).unwrap_err().contains("have: warp"));

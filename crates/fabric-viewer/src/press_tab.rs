@@ -564,8 +564,8 @@ impl PressTab {
         let (Some(set), Some(orientation), Some(variant)) = (set, orientation, variant.as_ref())
         else {
             ui.label(
-                "No material package for this project (looked for material_package_v3 and material_package). \
-                 Build one with `fabsim package`, then press Rescan.",
+                "No Press View data for this project. \
+                 Run `server/fabsim-track process <project>`, then press Rescan.",
             );
             show_problems(ui, &problems);
             if ui.button("Rescan").clicked() {

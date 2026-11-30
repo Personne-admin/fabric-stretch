@@ -8,12 +8,7 @@ from collections.abc import Callable
 
 from . import __version__
 
-#: name -> (module, one-line help)
 COMMANDS: dict[str, tuple[str, str]] = {
-    "package": (
-        "fabsim.material_package",
-        "build material packages from a measurement project",
-    ),
     "ps": (
         "fabsim.ps_frames",
         "write per-run photometric-stereo albedo and normal maps",
@@ -39,7 +34,6 @@ def _usage() -> str:
     return "\n".join(lines)
 
 
-#: Modules whose absence (or a missing shared library behind them) means "optional GUI dependency".
 _OPTIONAL_MODULES = ("tkinter", "_tkinter", "serial", "pyueye")
 _OPTIONAL_MESSAGE = re.compile(r"tkinter|_tkinter|libtk|libtcl|\bserial\b|pyueye", re.IGNORECASE)
 

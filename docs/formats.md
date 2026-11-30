@@ -114,7 +114,7 @@ Format `fabsim-tracks` version 1, written by `src/fabsim/cowtracker_to_fabsim.py
  "frames": [{"frame_id": 0, "points": [{"id": "grid_0", "x": 4.3, "y": 4.3125, "confidence": 0.999998}]}]}
 ```
 
-What `fabsim package` requires: ids `grid_0 ... grid_N-1` per frame without gaps, a rectangular grid
+Press View processing requires ids `grid_0 ... grid_N-1` per frame without gaps, a rectangular grid
 (points of the first row share a `y` within 1e-4), `provenance.reference_frame` (default 0) naming the
 loading reference frame. Points with `confidence < 0.5` or outside the image count as not tracked.
 Coordinates are image pixels at the resolution of the diffuse images.
@@ -360,13 +360,13 @@ The old `material_package/` and `material_package_untiled/` folders contain v2 p
 | travel | `machine_displacement_mm` | `travel_mm` |
 
 Version 1 (separate loading and release atlases) and the old `material_package_tiled/` folder are not
-read: the viewer reports `unsupported material package version 1 ... rebuild with fabsim package`.
+read: the viewer reports `unsupported material package version 1 ... process the capture again`.
 
 The viewer reads a v2 package like this:
 
 * The viewer subtracts the first loading state's force from both branches and keeps the raw
   reading in `force_raw_n`. This assumes a shared zero; v2 has no zero-count or quality metadata.
-* Relight is disabled. Rebuild with `fabsim package` to add photometric layers.
+* Relight is disabled. Process the original capture with PS images to add photometric layers.
 * `machine_displacement_mm` is read as `travel_mm`.
 * The stretch is used as written. Check `stretch_definition` in the file for how the release branch
   was referenced.
