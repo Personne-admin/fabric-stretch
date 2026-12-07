@@ -1,5 +1,8 @@
 # shellcheck shell=bash
 
+# Exit status of tracker_cuda_run when a cuDNN sublibrary mismatch survived every retry.
+TRACKER_CUDNN_MISMATCH_RC=42
+
 tracker_cuda_paths() {
 	TRACKER_CUDA_LIBS="${TRACKER_LD_LIBRARY_PATH:-}"
 	if [[ -n ${TRACKER_CUDNN_PREFIX:-} && -d $TRACKER_CUDNN_PREFIX/nvidia/cudnn/lib ]]; then
@@ -34,9 +37,50 @@ tracker_cuda_run() (
 		export TORCH_CUDNN_V8_API_DISABLED=1
 		if "$@"; then return 0; else rc=$?; fi
 	fi
-	echo "Check for mixed cuDNN installations. Point TRACKER_CUDNN_PREFIX at a complete cuDNN build compatible with this PyTorch/CUDA environment." >&2
-	return "$rc"
+	echo "cuDNN version mismatch: the environment mixes its own cuDNN with a system-wide one. Run 'server/fabsim-track setup' on this host to repair it." >&2
+	return "$TRACKER_CUDNN_MISMATCH_RC"
 )
+
+# tracker_cudnn_repair PYTHON [VERSION]: make the environment's cuDNN self-contained.
+#
+# cuDNN opens its sublibraries by name: first libcudnn_<part>.so.<x.y.z>, then
+# libcudnn_<part>.so.9. PyTorch's cuDNN wheel may lack optional parts (for example
+# libcudnn_engines_tensor_ir), so on a host with a system-wide cuDNN the loader
+# takes that part from the system, and a different system version fails with
+# CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH. The repair installs a complete cuDNN
+# wheel into the environment and adds fully versioned names, so every lookup is
+# answered inside the environment and the system copy is never opened.
+tracker_cudnn_repair() {
+	local py="$1" version="${2:-${TRACKER_CUDNN_REPAIR_VERSION:-9.28.0.42}}" dist libdir
+	dist="$(
+		"$py" - <<'PYDIST'
+import importlib.metadata as md
+names = sorted({d.metadata["Name"] for d in md.distributions()
+                if (d.metadata["Name"] or "").lower().startswith("nvidia-cudnn-")})
+print(names[0] if names else "")
+PYDIST
+	)" || return 1
+	if [[ -z $dist ]]; then
+		echo "no nvidia-cudnn wheel in this environment: cannot repair cuDNN automatically" >&2
+		return 1
+	fi
+	echo "  installing $dist==$version (complete cuDNN) into the environment"
+	"$py" -m pip install --quiet --no-deps "$dist==$version" || return 1
+	libdir="$("$py" -c 'import os, nvidia.cudnn as c; print(os.path.join(list(c.__path__)[0], "lib"))')" || return 1
+	tracker_cudnn_link_versions "$libdir" "$version"
+}
+
+# tracker_cudnn_link_versions LIBDIR VERSION: libcudnn*.so.9.x.y -> libcudnn*.so.9
+tracker_cudnn_link_versions() {
+	local libdir="$1" triple lib
+	triple="$(printf '%s' "$2" | cut -d. -f1-3)"
+	[[ $triple =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+	for lib in "$libdir"/libcudnn*.so."${triple%%.*}"; do
+		[[ -e $lib ]] || continue
+		ln -sfn -- "${lib##*/}" "$libdir/${lib##*/}.${triple#*.}"
+	done
+	echo "  cuDNN $triple is self-contained in $libdir"
+}
 
 tracker_cudnn_mismatch() {
 	grep -Eiq 'CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH|cuDNN version incompatibility' "$1"

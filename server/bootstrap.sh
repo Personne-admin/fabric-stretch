@@ -42,6 +42,7 @@ bootstrap_main() {
 	: "${CHECKPOINT_SHA256:=}"
 	: "${HF_TOKEN:=}"
 	: "${TRACKER_CUDNN_PREFIX:=}"
+	: "${TRACKER_CUDNN_REPAIR_VERSION:=9.28.0.42}"
 	: "${TRACKER_MIN_DRIVER:=580}"
 	: "${TRACKER_GPU:=0}"
 
@@ -203,7 +204,17 @@ PYCHECK
 	export CUDA_VISIBLE_DEVICES="$TRACKER_GPU"
 
 	step "GPU check"
-	tracker_cuda_probe "$PY" ||
+	gpu_rc=0
+	tracker_cuda_probe "$PY" || gpu_rc=$?
+	if [ "$gpu_rc" -eq "$TRACKER_CUDNN_MISMATCH_RC" ] && [ -z "${TRACKER_PYTHON:-}" ]; then
+		step "cuDNN repair"
+		tracker_cudnn_repair "$PY" "$TRACKER_CUDNN_REPAIR_VERSION" ||
+			fail "could not repair cuDNN. See docs/self_hosting_tracker.md for CUDA troubleshooting."
+		step "GPU check after the cuDNN repair"
+		gpu_rc=0
+		tracker_cuda_probe "$PY" || gpu_rc=$?
+	fi
+	[ "$gpu_rc" -eq 0 ] ||
 		fail "GPU check failed (GPU $CUDA_VISIBLE_DEVICES). See docs/self_hosting_tracker.md for CUDA troubleshooting."
 	PYTHONPATH="$CODE_DIR${PYTHONPATH:+:$PYTHONPATH}" "$PY" -c 'import cowtracker, xformers.ops; print("  cowtracker and xformers import fine")' ||
 		fail "cowtracker could not be imported (xformers build matching torch? submodules?)"

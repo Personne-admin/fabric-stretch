@@ -36,20 +36,52 @@ cargo run --release -p fabric-viewer --example press_snapshot -- examples/demo \
     --indentation 20 --relight --light-az 200 --light-el 35 --out press.png
 ```
 
-## Process a measurement
+## Process a measurement on a GPU server
 
-Configure the [tracker environment](docs/self_hosting_tracker.md#configuration), then run setup
-once on the machine with the GPU. Use `--mode ssh` with `TRACKER_SSH_HOST` for a remote GPU.
+Three steps, all typed on the machine with the NVIDIA GPU (log in with `ssh` first).
+No config file is needed.
+
+**1. Clone**
 
 ```sh
-server/fabsim-track --mode local setup
-server/fabsim-track --mode local process path/to/project
-cargo run --release -p fabric-viewer -- path/to/project
+git clone https://github.com/personne-admin/fabric-stretch.git
+cd fabric-stretch
 ```
 
-The process command tracks every loading/release pair, generates photometric stereo (PS) and
-tiling data on the tracking machine, and puts the results in the project for **View > Press View**.
-See the [processing guide](docs/pipeline.md) for outputs and retry options.
+**2. Set up** (once per user; takes about 10 minutes and 15 GB in your home directory)
+
+```sh
+server/fabsim-track setup
+```
+
+It ends with `== setup finished ==`. If it stops with an error, fix what the last line says and
+run it again; it continues where it left off.
+
+**3. Process a project**
+
+```sh
+server/fabsim-track process path/to/project
+```
+
+The project is the folder that holds the `<orientation>_loading` and `<orientation>_release`
+captures. The command tracks every pair, generates photometric stereo (PS) and tiling data, and
+writes the results into `path/to/project/processed`. To try it without your own data:
+
+```sh
+cp -r examples/demo ~/demo-project
+server/fabsim-track process ~/demo-project
+```
+
+Good to know:
+
+- On a shared server, check `nvidia-smi` first. If GPU 0 is busy, add `--gpu 1` to the process command.
+- Copy a project to the server and back with `rsync -a project/ server:project/`.
+- Look at the result on your own computer:
+  `cargo run --release -p fabric-viewer -- path/to/project`, then **View > Press View**.
+- The server needs an NVIDIA driver 580 or newer, Python 3.12, `git` and `curl`.
+- To keep the data on your computer and use the server's GPU over SSH, see
+  [tracker setup](docs/self_hosting_tracker.md). The [processing guide](docs/pipeline.md) explains
+  the outputs and retry options.
 
 ## Documentation
 

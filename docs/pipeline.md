@@ -1,11 +1,11 @@
 # Process a captured project
 
-Configure [CoWTracker](self_hosting_tracker.md#configuration) and run
-`server/fabsim-track --mode local setup` once. Use `--mode ssh` for a configured remote GPU.
+On the GPU machine, run `server/fabsim-track setup` once, then process the project. Without a
+config file the tracker runs on this machine. For a remote GPU,
+[configure SSH mode](self_hosting_tracker.md#configuration) first.
 
 ```sh
-server/fabsim-track --mode local process path/to/project
-server/fabsim-track --mode ssh process path/to/project
+server/fabsim-track process path/to/project
 ```
 
 Use one folder per run, named `<orientation>_loading` and `<orientation>_release`. Each

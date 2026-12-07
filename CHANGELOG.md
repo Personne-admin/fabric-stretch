@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Tracker setup repairs the cuDNN sublibrary mismatch on hosts with a system-wide cuDNN.
+- Local processing needs no config file: `server/fabsim-track setup`, then `process <project>`.
+
 ## [0.4.2] - 2026-11-30
 
 - Run CoWTracker, photometric stereo, and tiling with one command on a local or SSH GPU host.

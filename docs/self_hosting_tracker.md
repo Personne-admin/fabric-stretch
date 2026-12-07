@@ -37,7 +37,11 @@ for a gateway and `TRACKER_SSH_OPTS` for extra options.
 
 ## Configuration
 
-Copy the annotated configuration and fill in the required paths:
+Local mode needs no configuration: without a config file and without `TRACKER_SSH_HOST`, the
+tracker runs on this machine and installs into `~/.local/share/fabsim-tracker`
+(`$XDG_DATA_HOME/fabsim-tracker`). Run `server/fabsim-track setup`, then `process`.
+
+For SSH or Docker mode, or to change a default, copy the annotated configuration and fill it in:
 
 ```bash
 cp server/tracker.env.example server/tracker.env
@@ -49,8 +53,9 @@ It is sourced by bash (`KEY=value`, no spaces around `=`). Keep pins when reprod
 
 The lookup order is `--env FILE`, `$FABSIM_TRACKER_ENV`, `server/tracker.env`, then
 `~/.config/fabsim/tracker.env`. Variables already set in the environment win over the file.
-Set `TRACKER_MODE`, `TRACKER_ROOT` and `FABSIM_DATA_ROOT` in every mode. Also set
-`TRACKER_SSH_HOST` in ssh mode.
+SSH mode needs `TRACKER_SSH_HOST` and `TRACKER_ROOT`; setting the host selects SSH mode unless
+`TRACKER_MODE` says otherwise. Docker mode needs `TRACKER_MODE=docker` and `TRACKER_ROOT`.
+`FABSIM_DATA_ROOT` lets you name runs and projects relative to your data directory.
 
 `FABSIM_ADAPTER` overrides the adapter path.
 
@@ -129,7 +134,8 @@ moves old environments and checkpoints aside.
    unless `--force` is given.
 4. Download the checkpoint resumably, verify SHA256 and write a `.sha256` file. A bad hash
    leaves a `.mismatch` file and fails setup.
-5. Test GPU convolution and imports. The GPU check runs a real convolution.
+5. Test GPU convolution and imports. The GPU check runs a real convolution. If it fails with a
+   cuDNN sublibrary mismatch, [repair cuDNN](#cudnn-on-hosts-with-a-system-wide-cudnn) and check again.
 6. Track three synthetic frames on a 4 × 4 grid; require reference error below 2 px.
    `--skip-smoke` skips this check.
 7. Write `env.lock` (pip freeze) and `setup.json` (versions and hardware).
@@ -161,7 +167,7 @@ To check GPU access: `docker run --rm --gpus all <base image> nvidia-smi`.
 | --- | --- |
 | Cannot reach SSH host | Try `ssh <host> true`. Check VPN, jump host and loaded key. For repeated 2FA, open a `ControlMaster` session with `ControlPersist` first. |
 | Driver too old | Match `TORCH_INDEX_URL` to the driver and adjust `TRACKER_MIN_DRIVER`. |
-| cuDNN/libcublas error | For a cuDNN version mismatch, setup and tracking retry without the inherited library path, then try the cuDNN v7 API if the mismatch persists. Explicit tracker library paths are kept. If retries fail, set `TRACKER_CUDNN_PREFIX` to a complete cuDNN installation compatible with the configured PyTorch and CUDA build. |
+| cuDNN/libcublas error | Run `server/fabsim-track setup` on that host; it [repairs a cuDNN version mismatch](#cudnn-on-hosts-with-a-system-wide-cudnn). Tracking only retries without the inherited library path and with the cuDNN v7 API. For other library errors, set `TRACKER_LD_LIBRARY_PATH`. |
 | CUDA unavailable | Check `nvidia-smi`, `TRACKER_GPU`, and the NVIDIA container toolkit in Docker mode. |
 | Checkpoint hash mismatch | Check `CHECKPOINT_REVISION` and `CHECKPOINT_URL`. For different weights, set their SHA256 explicitly. |
 | Cannot import CoWTracker | Rerun setup to initialise submodules and install matching xformers. |
@@ -169,6 +175,19 @@ To check GPU access: `docker run --rm --gpus all <base image> nvidia-smi`.
 | Results directory exists | Pick a new run ID, or use `--force` to replace partial results (the log is appended). `dataset` resumes IDs with an existing summary. |
 | Expected 320 points | For custom points, use `--any-points` or `--expect-points N`. Arguments in `TRACKER_EXTRA_ARGS` are detected automatically. |
 | rsync missing | Install it on both machines. |
+
+### cuDNN on hosts with a system-wide cuDNN
+
+cuDNN opens its sublibraries by name. PyTorch's cuDNN wheel lacks some optional ones, such as
+`libcudnn_engines_tensor_ir`. On a host that has cuDNN installed system-wide, the loader takes the
+missing part from the system; if that copy is another version, every convolution fails with
+`CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH`.
+
+When the GPU check hits this, setup installs the complete cuDNN wheel
+`TRACKER_CUDNN_REPAIR_VERSION` into the environment and adds fully versioned library names, so
+cuDNN finds every part inside the environment and never opens the system copy. `pip check` then
+reports that torch pins another cuDNN version; that is expected. An environment you manage
+yourself (`TRACKER_PYTHON`) is not changed.
 
 ## Tests
 
