@@ -2,7 +2,7 @@
 //!
 //! Mixes the two state textures in the fragment shader to avoid re-uploading on slider changes.
 //! Colour uses sRGB textures for linear interpolation; relighting uses raw albedo and normals.
-//! Lights arrive in each plane's data frame. Textures are cached in `PackageStore`.
+//! Lights arrive in the data frame of each piece of cloth. Textures are cached in `PackageStore`.
 
 use std::sync::{Arc, Mutex};
 
@@ -15,9 +15,6 @@ use crate::press_render::{ClothScene, MipChain, Pixels, RgbaImage, Shading, TexK
 /// Shared by both shaders: the vertex stage, the colour helpers and the per-draw parameters.
 const PRELUDE: &str = r#"
 struct Params {
-    // Light towards the viewer-side light in the data frame, plane 0 and plane 1 (w unused).
-    light0: vec4<f32>,
-    light1: vec4<f32>,
     // x = weight of the second state, y = intensity, z = ambient, w = albedo scale.
     shade: vec4<f32>,
 }
@@ -25,12 +22,13 @@ struct Params {
 struct VsIn {
     @location(0) pos: vec2<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) plane: f32,
+    // Direction towards the light in the data frame of this piece of cloth.
+    @location(2) light: vec3<f32>,
 }
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) @interpolate(flat) plane: f32,
+    @location(1) light: vec3<f32>,
 }
 
 @vertex
@@ -38,7 +36,7 @@ fn vs(v: VsIn) -> VsOut {
     var out: VsOut;
     out.pos = vec4<f32>(v.pos, 0.0, 1.0);
     out.uv = v.uv;
-    out.plane = v.plane;
+    out.light = v.light;
     return out;
 }
 
@@ -102,11 +100,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     } else {
         n = vec3<f32>(0.0, 0.0, 1.0);
     }
-    var light = params.light0.xyz;
-    if (in.plane > 0.5) {
-        light = params.light1.xyz;
-    }
-    let gain = params.shade.z + params.shade.y * max(dot(n, light), 0.0);
+    let gain = params.shade.z + params.shade.y * max(dot(n, in.light), 0.0);
     let display = clamp(albedo * gain, vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(to_surface(display), 1.0);
 }
@@ -319,7 +313,12 @@ impl GpuContext {
         textures: Vec<Arc<GpuTexture>>,
         plane: Option<usize>,
     ) -> QuadDraw {
-        let quads = plane.map_or(scene.quads.as_slice(), |p| &scene.quads[p..=p]);
+        let quads: Vec<_> = scene
+            .quads
+            .iter()
+            .filter(|q| plane.is_none_or(|p| q.plane == p))
+            .copied()
+            .collect();
         let shading = match (plane, &scene.right) {
             (Some(1), Some(right)) => &right.shading,
             _ => &scene.shading,
@@ -329,7 +328,7 @@ impl GpuContext {
             textures,
             relight: matches!(shading, Shading::Relight { .. }),
             wrap: scene.wrap,
-            vertices: vertices(quads, canvas),
+            vertices: vertices(&quads, canvas),
             params: params(shading),
             prepared: Mutex::new(None),
         }
@@ -508,7 +507,7 @@ impl GpuPipelines {
                     shader_location: 1,
                 },
                 wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
+                    format: wgpu::VertexFormat::Float32x3,
                     offset: 16,
                     shader_location: 2,
                 },
@@ -521,7 +520,7 @@ impl GpuPipelines {
                     entry_point: Some("vs"),
                     compilation_options: Default::default(),
                     buffers: &[wgpu::VertexBufferLayout {
-                        array_stride: 20,
+                        array_stride: 28,
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &attributes,
                     }],
@@ -577,59 +576,41 @@ fn layout_entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEnt
     }
 }
 
-/// Vertices `[x, y, u, v, plane]` of the two quads: `x, y` in the normalised device coordinates of
-/// `canvas`, the texture coordinate, and the plane index.
-fn vertices(quads: &[crate::press_geometry::ClothQuad], canvas: Rect) -> Vec<[f32; 5]> {
+/// Vertices `[x, y, u, v, light]` of the quads: `x, y` in the normalised device coordinates of
+/// `canvas`, the texture coordinate, and the light direction at that end of the quad.
+fn vertices(quads: &[crate::press_geometry::ClothQuad], canvas: Rect) -> Vec<[f32; 7]> {
     let to_ndc = |p: Pos2| {
         [
             (p.x - canvas.min.x) / canvas.width() * 2.0 - 1.0,
             1.0 - (p.y - canvas.min.y) / canvas.height() * 2.0,
         ]
     };
-    let mut out = Vec::with_capacity(12);
+    let mut out = Vec::with_capacity(quads.len() * 6);
     for quad in quads {
         for triangle in crate::press_geometry::ClothQuad::TRIANGLES {
             for i in triangle {
                 let i = i as usize;
                 let [x, y] = to_ndc(quad.pos[i]);
-                out.push([x, y, quad.uv[i][0], quad.uv[i][1], quad.plane as f32]);
+                let [u, v] = quad.uv[i];
+                // Corners 0 and 2 are the `t = 0` end, 1 and 3 the `t = 1` end.
+                let [lx, ly, lz] = quad.lights[i % 2];
+                out.push([x, y, u, v, lx, ly, lz]);
             }
         }
     }
     out
 }
 
-/// The uniform block of a draw (12 floats, see `Params` in the shaders).
-fn params(shading: &Shading) -> [f32; 12] {
+/// The uniform block of a draw (see `Params` in the shaders).
+fn params(shading: &Shading) -> [f32; 4] {
     match *shading {
-        Shading::Rgb { t } => {
-            let mut p = [0.0; 12];
-            p[8] = t;
-            p
-        }
+        Shading::Rgb { t } => [t, 0.0, 0.0, 0.0],
         Shading::Relight {
             t,
             intensity,
             ambient,
             albedo_scale,
-            plane_lights,
-        } => {
-            let [l0, l1] = plane_lights;
-            [
-                l0[0],
-                l0[1],
-                l0[2],
-                0.0,
-                l1[0],
-                l1[1],
-                l1[2],
-                0.0,
-                t,
-                intensity,
-                ambient,
-                albedo_scale,
-            ]
-        }
+        } => [t, intensity, ambient, albedo_scale],
     }
 }
 
@@ -639,8 +620,8 @@ struct QuadDraw {
     textures: Vec<Arc<GpuTexture>>,
     relight: bool,
     wrap: Wrap,
-    vertices: Vec<[f32; 5]>,
-    params: [f32; 12],
+    vertices: Vec<[f32; 7]>,
+    params: [f32; 4],
     prepared: Mutex<Option<(wgpu::Buffer, wgpu::BindGroup)>>,
 }
 
@@ -779,19 +760,31 @@ mod tests {
     }
 
     #[test]
-    fn uniform_blocks_carry_the_blend_weight_and_the_per_plane_lights() {
-        assert_eq!(params(&Shading::Rgb { t: 0.25 })[8], 0.25);
+    fn uniform_blocks_carry_the_blend_weight_and_the_shading() {
+        assert_eq!(params(&Shading::Rgb { t: 0.25 })[0], 0.25);
         let p = params(&Shading::Relight {
             t: 0.5,
             intensity: 1.5,
             ambient: 0.1,
             albedo_scale: 0.6,
-            plane_lights: [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
         });
-        assert_eq!(
-            p,
-            [1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0, 0.0, 0.5, 1.5, 0.1, 0.6]
-        );
+        assert_eq!(p, [0.5, 1.5, 0.1, 0.6]);
+    }
+
+    #[test]
+    fn vertices_carry_the_light_of_their_end_of_the_quad() {
+        let quad = crate::press_geometry::ClothQuad {
+            pos: [Pos2::ZERO; 4],
+            uv: [[0.0; 2]; 4],
+            plane: 1,
+            lights: [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+        };
+        let canvas = Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(10.0));
+        let out = vertices(&[quad], canvas);
+        assert_eq!(out.len(), 6);
+        // Triangles (0, 2, 1) and (1, 2, 3).
+        let ends: Vec<f32> = out.iter().map(|v| v[4]).collect();
+        assert_eq!(ends, [1.0, 1.0, 4.0, 4.0, 1.0, 4.0]);
     }
 
     #[test]
@@ -865,6 +858,8 @@ mod tests {
                 previous_lambda: 1.0,
                 view: ViewMode::Oblique,
                 relight,
+                pad_stiffness: None,
+                tile_scale: 1.0,
             };
             let scene = build_scene(&package, &request, canvas).unwrap();
             let cpu_textures = SceneTextures::load(&scene.cloth.files, &mut cache).unwrap();

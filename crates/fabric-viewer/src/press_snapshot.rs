@@ -30,6 +30,8 @@ to a PNG, without a window.
   --intensity X         diffuse intensity (default 1)
   --ambient X           ambient fill (default 0.1)
   --view oblique|top    projection (default oblique)
+  --pad N               lay the sheet on a pad of this stiffness in N/m^3 (needs a force fit)
+  --tile-scale X        factor on the tile size of tiled textures (default 1)
   --gpu                 render with the GPU shaders on an offscreen target (needs an adapter)
   -h, --help            this text
 ";
@@ -51,6 +53,8 @@ pub struct SnapshotOptions {
     pub relight: bool,
     pub light: Light,
     pub view: ViewMode,
+    pub pad_stiffness: Option<f32>,
+    pub tile_scale: f32,
     pub gpu: bool,
 }
 
@@ -71,6 +75,8 @@ impl SnapshotOptions {
             relight: false,
             light: Light::default(),
             view: ViewMode::Oblique,
+            pad_stiffness: None,
+            tile_scale: 1.0,
             gpu: false,
         }
     }
@@ -155,6 +161,8 @@ impl SnapshotOptions {
                         _ => return Err(format!("--view: {value:?} is not oblique or top")),
                     };
                 }
+                "--pad" => o.pad_stiffness = Some(number("--pad", args.next())?),
+                "--tile-scale" => o.tile_scale = number("--tile-scale", args.next())?,
                 "--gpu" => o.gpu = true,
                 other => return Err(format!("unknown option {other}")),
             }
@@ -232,6 +240,8 @@ pub fn render(options: &SnapshotOptions) -> Result<(RgbaImage, String), String> 
         previous_lambda: 1.0,
         view: options.view,
         relight: options.relight.then_some(options.light),
+        pad_stiffness: options.pad_stiffness,
+        tile_scale: options.tile_scale,
     };
     let scene = build_scene(&package, &request, canvas)?;
     let mut cache = TextureCache::new(8);

@@ -5,7 +5,6 @@
 use std::path::PathBuf;
 
 use crate::app::ViewerApp;
-use crate::material_package::PressBranch;
 use crate::press_tab::PressViews;
 use crate::ui::workspace::WorkspaceTab;
 
@@ -69,9 +68,9 @@ impl DemoRecorder {
         if frame < WARMUP {
             ctx.request_repaint();
         } else if frame < WARMUP + TOTAL_FRAMES {
-            let (force, beta, branch) = script(frame - WARMUP);
+            let (force, beta) = script(frame - WARMUP);
             for view in press.views_mut() {
-                view.set_demo_state(force, beta, branch);
+                view.set_demo_state(force, beta);
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             ctx.request_repaint();
@@ -97,17 +96,16 @@ impl DemoRecorder {
     }
 }
 
-/// `(tension as a fraction of the force range, bar position as a fraction of the span, branch)` at
+/// `(tension as a fraction of the force range, bar position as a fraction of the span)` at
 /// script frame `f`: ramp the tension, sweep the bar left and right, then release.
-fn script(f: usize) -> (f32, f32, PressBranch) {
-    use PressBranch::{Loading, Release};
+fn script(f: usize) -> (f32, f32) {
     let ease = |t: f32| (1.0 - (t * std::f32::consts::PI).cos()) * 0.5;
     match f {
-        0..=24 => (0.05 + 0.9 * f as f32 / 25.0, 0.50, Loading),
-        25..=49 => (0.95, 0.50 - 0.20 * ease((f - 25) as f32 / 25.0), Loading),
-        50..=74 => (0.95, 0.30 + 0.40 * ease((f - 50) as f32 / 25.0), Loading),
-        75..=89 => (0.95, 0.70 - 0.20 * ease((f - 75) as f32 / 15.0), Loading),
-        _ => (0.95 - 0.9 * (f - 90) as f32 / 15.0, 0.50, Release),
+        0..=24 => (0.05 + 0.9 * f as f32 / 25.0, 0.50),
+        25..=49 => (0.95, 0.50 - 0.20 * ease((f - 25) as f32 / 25.0)),
+        50..=74 => (0.95, 0.30 + 0.40 * ease((f - 50) as f32 / 25.0)),
+        75..=89 => (0.95, 0.70 - 0.20 * ease((f - 75) as f32 / 15.0)),
+        _ => (0.95 - 0.9 * (f - 90) as f32 / 15.0, 0.50),
     }
 }
 
@@ -117,11 +115,11 @@ mod tests {
 
     #[test]
     fn the_script_ramps_sweeps_and_releases() {
-        let (f0, b0, branch0) = script(0);
-        assert!(f0 < 0.2 && b0 == 0.5 && branch0 == PressBranch::Loading);
+        let (f0, b0) = script(0);
+        assert!(f0 < 0.2 && b0 == 0.5);
         assert!(script(49).1 < 0.31, "bar swept left");
         assert!(script(74).1 > 0.69, "and right");
-        let (f_end, _, branch_end) = script(TOTAL_FRAMES - 1);
-        assert!(f_end < 0.2 && branch_end == PressBranch::Release);
+        let (f_end, _) = script(TOTAL_FRAMES - 1);
+        assert!(f_end < 0.2);
     }
 }

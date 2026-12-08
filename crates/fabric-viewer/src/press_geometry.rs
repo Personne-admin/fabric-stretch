@@ -249,15 +249,18 @@ impl Projection {
     }
 }
 
-/// One projected cloth plane: screen corners and their texture coordinates, ordered
+/// One flat piece of the projected cloth: screen corners and their texture coordinates, ordered
 /// `(t, across) = (0,0), (1,0), (0,1), (1,1)` and drawn as triangles `(0,2,1)` and `(1,2,3)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClothQuad {
     pub pos: [Pos2; 4],
     /// Texture coordinates: atlas `(u, v)`, or continuous tile units for tiled packages.
     pub uv: [[f32; 2]; 4],
-    /// Which plane (0 = left of the bar, 1 = right of it).
+    /// Which side of the bar (0 = left, 1 = right).
     pub plane: usize,
+    /// Direction towards the light in the data frame, with the cloth's tilt applied, at the
+    /// `t = 0` and `t = 1` ends. Zero unless the scene is relit.
+    pub lights: [[f32; 3]; 2],
 }
 
 impl ClothQuad {
@@ -278,6 +281,7 @@ pub fn cloth_quads(
             pos: [Pos2::ZERO; 4],
             uv: [[0.0; 2]; 4],
             plane,
+            lights: [[0.0; 3]; 2],
         };
         for (i, (t, across)) in ClothQuad::CORNERS.into_iter().enumerate() {
             let [pull, depth] = geometry.point(plane, t);
@@ -287,6 +291,50 @@ pub fn cloth_quads(
         }
         quad
     })
+}
+
+/// The curved sheet over a pad as flat pieces between consecutive profile nodes, each with the
+/// tilt at its two ends. Pieces before node `bar` lie left of the bar, where the tilt jumps.
+pub fn pad_quads(
+    nodes: &[crate::press_pad::PadNode],
+    bar: usize,
+    projection: &Projection,
+    map: SheetMap,
+    tiling: Option<crate::material_package::Tiling>,
+) -> Vec<(ClothQuad, [f32; 2])> {
+    let chord =
+        |i: usize| (nodes[i + 1].depth - nodes[i].depth).atan2(nodes[i + 1].pull - nodes[i].pull);
+    let last = nodes.len().saturating_sub(2);
+    nodes
+        .windows(2)
+        .enumerate()
+        .map(|(index, ends)| {
+            let mut quad = ClothQuad {
+                pos: [Pos2::ZERO; 4],
+                uv: [[0.0; 2]; 4],
+                plane: usize::from(index >= bar),
+                lights: [[0.0; 3]; 2],
+            };
+            for (i, (t, across)) in ClothQuad::CORNERS.into_iter().enumerate() {
+                let node = ends[t as usize];
+                quad.pos[i] = projection.point(node.pull, node.depth, across);
+                let material = map.atlas_uv(node.material_v, across);
+                quad.uv[i] = tiling.map_or(material, |tiling| tiling.texture_uv(material));
+            }
+            // A shared end takes the mean of its two chords, except across the bar.
+            let before = if index == 0 || index == bar {
+                chord(index)
+            } else {
+                (chord(index - 1) + chord(index)) * 0.5
+            };
+            let after = if index == last || index + 1 == bar {
+                chord(index)
+            } else {
+                (chord(index) + chord(index + 1)) * 0.5
+            };
+            (quad, [before, after])
+        })
+        .collect()
 }
 
 /// Rotates a screen-frame normal about the across axis (screen `y`) by `tilt`.

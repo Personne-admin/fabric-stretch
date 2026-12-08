@@ -293,8 +293,6 @@ pub enum Shading {
         intensity: f32,
         ambient: f32,
         albedo_scale: f32,
-        /// Direction towards the light in the DATA frame, per cloth plane (tilt included).
-        plane_lights: [[f32; 3]; 2],
     },
 }
 
@@ -315,8 +313,8 @@ pub struct PlaneMaterial {
 /// Everything needed to draw the cloth, independent of the renderer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClothScene {
-    /// Quads in canvas coordinates (points).
-    pub quads: [ClothQuad; 2],
+    /// Quads in canvas coordinates (points), from the first clamp to the second.
+    pub quads: Vec<ClothQuad>,
     pub wrap: Wrap,
     pub shading: Shading,
     pub files: SceneFiles,
@@ -456,7 +454,7 @@ struct QuadSetup {
     duv_da: [f32; 2],
     lod: f32,
     bounds: [f32; 4],
-    plane: usize,
+    lights: [[f32; 3]; 2],
 }
 
 impl QuadSetup {
@@ -496,12 +494,13 @@ impl QuadSetup {
                 xs.fold(f32::MIN, f32::max),
                 ys.fold(f32::MIN, f32::max),
             ],
-            plane: quad.plane,
+            lights: quad.lights,
         })
     }
 
-    /// Texture coordinate at pixel centre `(x, y)`, or `None` outside the quad.
-    fn uv_at(&self, x: f32, y: f32) -> Option<[f32; 2]> {
+    /// Texture coordinate and light direction at pixel centre `(x, y)`, or `None` outside the
+    /// quad.
+    fn at(&self, x: f32, y: f32) -> Option<([f32; 2], [f32; 3])> {
         const EDGE: f32 = 1.0e-3;
         let (dx, dy) = (x - self.origin[0], y - self.origin[1]);
         let t = self.inverse[0][0] * dx + self.inverse[0][1] * dy;
@@ -509,10 +508,15 @@ impl QuadSetup {
         if !(-EDGE..=1.0 + EDGE).contains(&t) || !(-EDGE..=1.0 + EDGE).contains(&a) {
             return None;
         }
-        Some([
-            self.uv0[0] + self.duv_dt[0] * t + self.duv_da[0] * a,
-            self.uv0[1] + self.duv_dt[1] * t + self.duv_da[1] * a,
-        ])
+        let [from, to] = self.lights;
+        let along = t.clamp(0.0, 1.0);
+        Some((
+            [
+                self.uv0[0] + self.duv_dt[0] * t + self.duv_da[0] * a,
+                self.uv0[1] + self.duv_dt[1] * t + self.duv_da[1] * a,
+            ],
+            [0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * along),
+        ))
     }
 }
 
@@ -573,10 +577,11 @@ fn render_cloth_planes(
                         let x0 = (setup.bounds[0] - 1.0).floor().max(0.0) as usize;
                         let x1 = ((setup.bounds[2] + 1.0).ceil().max(0.0) as usize).min(width);
                         for x in x0..x1 {
-                            let Some(uv) = setup.uv_at(x as f32 + 0.5, y) else {
+                            let Some((uv, light)) = setup.at(x as f32 + 0.5, y) else {
                                 continue;
                             };
-                            let rgb = shade_texel(scene.wrap, shading, textures, setup, uv);
+                            let rgb =
+                                shade_texel(scene.wrap, shading, textures, setup.lod, uv, light);
                             line[x * 4..x * 4 + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
                         }
                     }
@@ -591,10 +596,10 @@ fn shade_texel(
     wrap: Wrap,
     shading: &Shading,
     textures: &SceneTextures,
-    setup: &QuadSetup,
+    lod: f32,
     uv: [f32; 2],
+    light: [f32; 3],
 ) -> [u8; 3] {
-    let lod = setup.lod;
     match (shading, textures) {
         (Shading::Rgb { t }, SceneTextures::Rgb(c)) => shade_rgb(
             sample(&c[0], uv, lod, wrap),
@@ -607,7 +612,6 @@ fn shade_texel(
                 intensity,
                 ambient,
                 albedo_scale,
-                plane_lights,
             },
             SceneTextures::Relight { albedo, normal },
         ) => shade_relight(
@@ -616,7 +620,7 @@ fn shade_texel(
             sample(&normal[0], uv, lod, wrap),
             sample(&normal[1], uv, lod, wrap),
             *t,
-            plane_lights[setup.plane],
+            light,
             *intensity,
             *ambient,
             *albedo_scale,
@@ -995,7 +999,7 @@ mod tests {
             pull_vertical: true,
         };
         let scene = ClothScene {
-            quads: cloth_quads(&flat, &projection, map, None),
+            quads: cloth_quads(&flat, &projection, map, None).to_vec(),
             wrap: Wrap::Clamp,
             shading: Shading::Rgb { t: 0.0 },
             right: None,
@@ -1037,7 +1041,8 @@ mod tests {
                     pull_vertical: false,
                 },
                 None,
-            ),
+            )
+            .to_vec(),
             wrap: Wrap::Clamp,
             shading: Shading::Rgb { t: 0.0 },
             files: files.clone(),
@@ -1085,11 +1090,15 @@ mod tests {
     fn the_worker_renders_only_the_newest_job_and_reports_errors() {
         let worker = CpuWorker::spawn(|| {});
         let missing = ClothScene {
-            quads: [ClothQuad {
-                pos: [Pos2::ZERO; 4],
-                uv: [[0.0; 2]; 4],
-                plane: 0,
-            }; 2],
+            quads: vec![
+                ClothQuad {
+                    pos: [Pos2::ZERO; 4],
+                    uv: [[0.0; 2]; 4],
+                    plane: 0,
+                    lights: [[0.0; 3]; 2],
+                };
+                2
+            ],
             wrap: Wrap::Clamp,
             shading: Shading::Rgb { t: 0.0 },
             right: None,

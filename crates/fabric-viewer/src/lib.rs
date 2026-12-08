@@ -10,6 +10,7 @@ pub mod material_package;
 pub mod playback;
 pub mod press_geometry;
 pub mod press_gpu;
+pub mod press_pad;
 pub mod press_render;
 pub mod press_sim;
 pub mod press_snapshot;

@@ -5,8 +5,10 @@ use crate::material_package::{
     ForceFit, MaterialPackage, PressBranch, TexturePlan, NO_PHOTOMETRIC_NOTE,
 };
 use crate::press_geometry::{
-    cloth_quads, plane_light_in_data_frame, PackageGeometry, Projection, SheetMap, ViewMode,
+    cloth_quads, pad_quads, plane_light_in_data_frame, PackageGeometry, Projection, SheetMap,
+    ViewMode,
 };
+use crate::press_pad::{self, PadProfile};
 use crate::press_render::{ClothScene, OverlayItem, PlaneMaterial, SceneFiles, Shading, Wrap};
 use egui::{Color32, Rect};
 
@@ -30,6 +32,22 @@ pub struct Solved {
     pub control: Control,
     /// Tension from the fit at the resulting stretch, when there is a fit.
     pub fit_force: Option<f32>,
+    /// The curved profile when the sheet lies on a pad.
+    pub pad: Option<PadProfile>,
+}
+
+impl Solved {
+    /// Vertical force on the bar as a multiple of the sheet tension.
+    pub fn bar_force_factor(&self) -> f32 {
+        let g = &self.geometry;
+        match self.pad {
+            Some(profile) => profile.bar_force_factor(),
+            None if g.delta > 0.0 => {
+                g.delta / g.beta.hypot(g.delta) + g.delta / (1.0 - g.beta).hypot(g.delta)
+            }
+            None => 0.0,
+        }
+    }
 }
 
 /// Apply control within the fit and measured stretch ranges. Indentation needs no fit.
@@ -71,6 +89,77 @@ pub fn solve(
         geometry,
         control,
         fit_force: fit.map(|f| f.force_at(geometry.lambda)),
+        pad: None,
+    }
+}
+
+/// [`solve`] for a sheet on a pad. `decay_length` gives the pad's decay length (fraction of the
+/// span) for a sheet tension in N.
+pub fn solve_on_pad(
+    beta: f32,
+    control: Control,
+    fit: &ForceFit,
+    lambda_max: f32,
+    previous_lambda: f32,
+    decay_length: impl Fn(f32) -> f32,
+) -> Solved {
+    let beta = if beta.is_finite() {
+        beta.clamp(BETA_RANGE.0, BETA_RANGE.1)
+    } else {
+        0.5
+    };
+    let ell_at = |lambda: f32| decay_length(fit.force_at(lambda));
+    let (profile, control) = match control {
+        Control::Force(force) => {
+            let (lo, hi) = fit.range();
+            let force = if force.is_finite() { force } else { lo };
+            let force = force.clamp(lo.min(hi), hi.max(lo));
+            let lambda = fit
+                .stretch_for_force(force, previous_lambda)
+                .min(lambda_max);
+            (
+                PadProfile::for_stretch(beta, lambda, decay_length(force)),
+                Control::Force(force),
+            )
+        }
+        Control::Indentation(delta) => {
+            let delta = if delta.is_finite() {
+                delta.max(0.0)
+            } else {
+                0.0
+            };
+            let deepest = PadProfile::for_stretch(beta, lambda_max, ell_at(lambda_max));
+            if delta >= deepest.delta {
+                (deepest, Control::Indentation(deepest.delta))
+            } else {
+                // A higher stretch means more tension and a wider, shorter dent, so the arc
+                // length of this depth minus the stretch falls as the stretch grows.
+                let (mut lo, mut hi) = (1.0, lambda_max.max(1.0));
+                for _ in 0..40 {
+                    let mid = (lo + hi) * 0.5;
+                    if PadProfile::new(beta, delta, ell_at(mid)).lambda > mid {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                (
+                    PadProfile::new(beta, delta, ell_at((lo + hi) * 0.5)),
+                    Control::Indentation(delta),
+                )
+            }
+        }
+    };
+    Solved {
+        geometry: PackageGeometry {
+            beta,
+            delta: profile.delta,
+            lambda: profile.lambda,
+            v_bar: profile.v_bar,
+        },
+        control,
+        fit_force: Some(fit.force_at(profile.lambda)),
+        pad: Some(profile),
     }
 }
 
@@ -81,6 +170,8 @@ pub struct PressScene {
     pub plan: TexturePlan,
     pub right_plan: Option<TexturePlan>,
     pub projection: Projection,
+    /// Vertical force on the bar in N, for the sheet width on screen. `None` without a force fit.
+    pub bar_force_n: Option<f32>,
     pub cloth: ClothScene,
     pub overlay: Vec<OverlayItem>,
 }
@@ -96,6 +187,11 @@ pub struct SceneRequest {
     pub view: ViewMode,
     /// Relight with this light (the pad is in screen space); `None` shows the colour textures.
     pub relight: Option<Light>,
+    /// Stiffness in N/m^3 of the pad under the sheet; `None` leaves the sheet in air.
+    /// Needs a force fit, without one the sheet is drawn in air.
+    pub pad_stiffness: Option<f32>,
+    /// Factor on the tile size of tiled packages.
+    pub tile_scale: f32,
 }
 
 /// Build a scene in canvas points. Return an error if the package lacks required layers.
@@ -108,7 +204,9 @@ pub fn build_scene(
 }
 
 const MM_PER_PIXEL: f32 = 0.06;
-const TILE_MM: [f32; 2] = [9.12, 2.70];
+
+/// Smallest and largest factor on the tile size.
+pub const TILE_SCALE_RANGE: (f32, f32) = (0.25, 4.0);
 
 /// Resting dimensions in pull/across order.
 pub fn measured_sheet_mm(package: &MaterialPackage) -> [f32; 2] {
@@ -143,13 +241,38 @@ fn build_scene_inner(
             request.branch.name()
         )
     })?;
-    let solved = solve(
-        request.beta,
-        request.control,
-        package.force_fit(request.branch),
-        lambda_max,
-        request.previous_lambda,
-    );
+    let fit = package.force_fit(request.branch);
+    let sheet_mm = split_sheet.map_or_else(|| measured_sheet_mm(package), |(mm, _)| mm);
+    // The measured tension acts over the clamp width; the sheet on screen may be wider.
+    let clamp_width_m = package.clamp_width_m().filter(|w| *w > 0.0);
+    let solved = match (request.pad_stiffness.filter(|k| *k > 0.0), fit) {
+        (Some(stiffness), Some(fit)) => solve_on_pad(
+            request.beta,
+            request.control,
+            fit,
+            lambda_max,
+            request.previous_lambda,
+            |tension| {
+                press_pad::decay_length(
+                    tension,
+                    clamp_width_m.unwrap_or(sheet_mm[1] / 1000.0),
+                    stiffness,
+                    sheet_mm[0] / 1000.0,
+                )
+            },
+        ),
+        _ => solve(
+            request.beta,
+            request.control,
+            fit,
+            lambda_max,
+            request.previous_lambda,
+        ),
+    };
+    let bar_force_n = solved.fit_force.map(|tension| {
+        let width_ratio = clamp_width_m.map_or(1.0, |w| sheet_mm[1] / 1000.0 / w);
+        tension.max(0.0) * width_ratio * solved.bar_force_factor()
+    });
     let left = if split && package.stretch_range(PressBranch::Loading).is_some() {
         PressBranch::Loading
     } else {
@@ -190,15 +313,52 @@ fn build_scene_inner(
             }
             for axis in 0..2 {
                 let atlas_mm = package.atlas_px()[axis] as f32 * MM_PER_PIXEL;
-                tiling.origin_uv[axis] *= atlas_mm / sheet_texture_axes[axis];
-                tiling.period_uv[axis] = TILE_MM[axis] / sheet_texture_axes[axis];
+                let atlas_per_sheet = atlas_mm / sheet_texture_axes[axis];
+                tiling.origin_uv[axis] *= atlas_per_sheet;
+                tiling.period_uv[axis] *= atlas_per_sheet;
             }
         }
         projection
     } else {
         Projection::fit(canvas, request.view, native_aspect, max_depth)
     };
-    let quads = cloth_quads(&solved.geometry, &projection, map, tiling);
+    if let Some(tiling) = &mut tiling {
+        let scale = if request.tile_scale.is_finite() {
+            request
+                .tile_scale
+                .clamp(TILE_SCALE_RANGE.0, TILE_SCALE_RANGE.1)
+        } else {
+            1.0
+        };
+        tiling.period_uv = tiling.period_uv.map(|period| period * scale);
+    }
+    let light_at = |tilt: f32| {
+        request.relight.map_or([0.0; 3], |light| {
+            plane_light_in_data_frame(&light, map, tilt)
+        })
+    };
+    let quads: Vec<_> = match solved.pad {
+        Some(profile) => pad_quads(
+            &profile.nodes(),
+            press_pad::SEGMENTS,
+            &projection,
+            map,
+            tiling,
+        )
+        .into_iter()
+        .map(|(mut quad, tilts)| {
+            quad.lights = tilts.map(light_at);
+            quad
+        })
+        .collect(),
+        None => cloth_quads(&solved.geometry, &projection, map, tiling)
+            .into_iter()
+            .map(|mut quad| {
+                quad.lights = [light_at(solved.geometry.tilt(quad.plane)); 2];
+                quad
+            })
+            .collect(),
+    };
     let wrap = if package.tiling().is_some() {
         Wrap::Repeat
     } else {
@@ -222,9 +382,6 @@ fn build_scene_inner(
                         intensity: light.intensity,
                         ambient: light.ambient,
                         albedo_scale: photometric.albedo_scale,
-                        plane_lights: [0, 1].map(|p| {
-                            plane_light_in_data_frame(&light, map, solved.geometry.tilt(p))
-                        }),
                     },
                     SceneFiles::Relight { albedo, normal },
                 )
@@ -242,6 +399,7 @@ fn build_scene_inner(
         plan,
         right_plan,
         projection,
+        bar_force_n,
         cloth: ClothScene {
             quads,
             wrap,
@@ -301,6 +459,8 @@ mod tests {
             previous_lambda: 1.0,
             view: ViewMode::Oblique,
             relight: None,
+            pad_stiffness: None,
+            tile_scale: 1.0,
         }
     }
 
@@ -372,6 +532,58 @@ mod tests {
     }
 
     #[test]
+    fn a_pad_curves_the_sheet_and_pushes_back_on_the_bar() {
+        let package = package("material_package_v3");
+        let (lo, hi) = package.force_fit(PressBranch::Loading).unwrap().range();
+        let mut req = request(Control::Force((lo + hi) * 0.5));
+        let air = build_scene(&package, &req, canvas()).unwrap();
+        req.pad_stiffness = Some(1.0e8);
+        let pad = build_scene(&package, &req, canvas()).unwrap();
+        assert_eq!(air.cloth.quads.len(), 2);
+        assert_eq!(pad.cloth.quads.len(), 2 * press_pad::SEGMENTS);
+        // The same tension gives the same stretch, in a shallower dent that takes more force.
+        assert!((pad.solved.geometry.lambda - air.solved.geometry.lambda).abs() < 1.0e-4);
+        assert!(pad.solved.geometry.delta < air.solved.geometry.delta * 0.95);
+        assert!(pad.bar_force_n.unwrap() > air.bar_force_n.unwrap());
+
+        // A very soft pad leaves the sheet as it hangs in air.
+        req.pad_stiffness = Some(1.0);
+        let soft = build_scene(&package, &req, canvas()).unwrap();
+        assert!((soft.solved.geometry.delta - air.solved.geometry.delta).abs() < 1.0e-3);
+
+        // Indentation keeps the requested depth; the curved sheet is longer than two planes.
+        req.pad_stiffness = Some(1.0e8);
+        req.control = Control::Indentation(0.05);
+        let dent = build_scene(&package, &req, canvas()).unwrap();
+        assert_eq!(dent.solved.control, Control::Indentation(0.05));
+        let planes = PackageGeometry::new(0.5, 0.05).unwrap().lambda;
+        assert!(dent.solved.geometry.lambda > planes + 1.0e-4);
+        // Too deep for the measured stretch range: the depth is limited.
+        req.control = Control::Indentation(0.9);
+        let deep = build_scene(&package, &req, canvas()).unwrap();
+        let (_, lambda_max) = package.stretch_range(PressBranch::Loading).unwrap();
+        assert!(deep.solved.geometry.delta < 0.9);
+        assert!(deep.solved.geometry.lambda <= lambda_max + 1.0e-4);
+    }
+
+    #[test]
+    fn the_tile_scale_enlarges_the_tile() {
+        let package = package("material_package_v3");
+        let mut req = request(Control::Indentation(0.0));
+        let extent = |scene: &PressScene| {
+            let uv = scene.cloth.quads[0].uv;
+            (uv[1][1] - uv[0][1]).abs()
+        };
+        let native = extent(&build_scene(&package, &req, canvas()).unwrap());
+        req.tile_scale = 2.0;
+        let doubled = extent(&build_scene(&package, &req, canvas()).unwrap());
+        assert!(
+            (native / doubled - 2.0).abs() < 1.0e-4,
+            "{native} {doubled}"
+        );
+    }
+
+    #[test]
     fn a_scene_has_two_planes_a_bar_and_the_bracketing_states() {
         let package = package("material_package_v3_untiled");
         let scene = build_scene(&package, &request(Control::Indentation(0.12)), canvas()).unwrap();
@@ -394,17 +606,12 @@ mod tests {
             let mut req = request(Control::Indentation(0.1));
             req.relight = Some(Light::default());
             let scene = build_scene(&package, &req, canvas()).unwrap();
-            let Shading::Relight {
-                albedo_scale,
-                plane_lights,
-                ..
-            } = scene.cloth.shading
-            else {
+            let Shading::Relight { albedo_scale, .. } = scene.cloth.shading else {
                 panic!("{dir}: expected relight shading");
             };
             assert!((albedo_scale - 1.067).abs() < 0.01);
             assert_ne!(
-                plane_lights[0], plane_lights[1],
+                scene.cloth.quads[0].lights, scene.cloth.quads[1].lights,
                 "the planes are tilted differently"
             );
             assert!(matches!(scene.cloth.files, SceneFiles::Relight { .. }));
@@ -506,7 +713,6 @@ mod tests {
             req.relight = Some(light);
             let scene = build_scene(&package, &req, canvas()).unwrap();
             let Shading::Relight {
-                plane_lights,
                 albedo_scale,
                 intensity,
                 ambient,
@@ -515,6 +721,10 @@ mod tests {
             else {
                 panic!()
             };
+            let plane_lights = [
+                scene.cloth.quads[0].lights[0],
+                scene.cloth.quads[1].lights[0],
+            ];
             assert_eq!(plane_lights[0], plane_lights[1], "a flat sheet has no tilt");
             let mut diff = vec![0.0f32; (w * h) as usize];
             for y in 0..h {

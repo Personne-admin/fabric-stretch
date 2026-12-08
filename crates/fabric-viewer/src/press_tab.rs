@@ -16,6 +16,7 @@ use crate::press_render::{
 use crate::press_sim::build_scene;
 use crate::press_sim::{
     build_split_scene, measured_sheet_mm, Control, PressScene, SceneRequest, BETA_RANGE,
+    TILE_SCALE_RANGE,
 };
 use crate::press_store::{PackageStore, Textures};
 use crate::project::ProjectSlot;
@@ -52,7 +53,6 @@ pub struct PersistedPressView {
     /// Package set id (`v3`, `v2`); `None` follows the default (newest).
     pub package_set: Option<String>,
     pub orientation: String,
-    pub branch: String,
     /// The Tiled texture is requested (Untiled otherwise).
     pub tiling: bool,
     /// Resting sheet dimensions in pull/across order.
@@ -68,6 +68,12 @@ pub struct PersistedPressView {
     pub indentation: Option<f32>,
     /// Bar position as a fraction of the clamp span.
     pub beta: Option<f32>,
+    /// The sheet lies on a pad instead of hanging in air.
+    pub pad: bool,
+    /// Pad stiffness in N/m^3.
+    pub pad_stiffness: Option<f32>,
+    /// Factor on the tile size.
+    pub tile_scale: Option<f32>,
     #[serde(skip_serializing)]
     pub manual_indentation: bool,
     #[serde(skip_serializing)]
@@ -82,7 +88,6 @@ impl Default for PersistedPressView {
             project: None,
             package_set: None,
             orientation: "warp".into(),
-            branch: "loading".into(),
             tiling: true,
             sheet_mm: None,
             relight: false,
@@ -92,6 +97,9 @@ impl Default for PersistedPressView {
             force_n: None,
             indentation: None,
             beta: None,
+            pad: false,
+            pad_stiffness: None,
+            tile_scale: None,
             manual_indentation: false,
             position_mm: None,
             depth_mm: None,
@@ -105,7 +113,6 @@ impl Default for PersistedPressView {
 pub struct PressSnapshot {
     pub project: Option<PathBuf>,
     pub orientation: String,
-    pub branch: PressBranch,
     pub force_n: Option<f32>,
     pub beta: f32,
     pub lambda: Option<f32>,
@@ -151,23 +158,25 @@ impl SheetEdge {
         }
     }
 
-    fn segments(self, [left, right]: &[ClothQuad; 2]) -> impl Iterator<Item = [Pos2; 2]> {
-        let [a, b, c, d] = left.pos;
-        let [e, f, g, h] = right.pos;
-        let [first, second] = match self {
-            Self::Left => [Some([a, c]), None],
-            Self::Right => [Some([f, h]), None],
-            Self::Top => [Some([a, b]), Some([e, f])],
-            Self::Bottom => [Some([c, d]), Some([g, h])],
+    /// Screen segments of this edge; `quads` run from the first clamp to the second.
+    fn segments(self, quads: &[ClothQuad]) -> Vec<[Pos2; 2]> {
+        let side = |quad: Option<&ClothQuad>, i: usize, j: usize| {
+            quad.map(|q| [q.pos[i], q.pos[j]]).into_iter().collect()
         };
-        first.into_iter().chain(second)
+        match self {
+            Self::Left => side(quads.first(), 0, 2),
+            Self::Right => side(quads.last(), 1, 3),
+            Self::Top => quads.iter().map(|q| [q.pos[0], q.pos[1]]).collect(),
+            Self::Bottom => quads.iter().map(|q| [q.pos[2], q.pos[3]]).collect(),
+        }
     }
 
-    fn at(pointer: Pos2, quads: &[ClothQuad; 2]) -> Option<Self> {
+    fn at(pointer: Pos2, quads: &[ClothQuad]) -> Option<Self> {
         [Self::Left, Self::Right, Self::Top, Self::Bottom]
             .into_iter()
             .flat_map(|edge| {
                 edge.segments(quads)
+                    .into_iter()
                     .map(move |segment| (edge, segment_distance(pointer, segment)))
             })
             .filter(|&(_, distance)| distance <= 8.0)
@@ -213,7 +222,6 @@ pub struct PressTab {
     project_root: Option<PathBuf>,
     package_set: Option<String>,
     orientation: String,
-    branch: PressBranch,
     tiled: bool,
     sheet_mm: Option<[f32; 2]>,
     relight: bool,
@@ -224,6 +232,11 @@ pub struct PressTab {
     force_n: Option<f32>,
     indentation: Option<f32>,
     beta: f32,
+    /// The sheet lies on a pad of `pad_stiffness` N/m^3 instead of hanging in air.
+    pad: bool,
+    pad_stiffness: f32,
+    /// Factor on the tile size of tiled packages.
+    tile_scale: f32,
     /// Stretch of the previous frame, to stay put on flat parts of the force fit.
     lambda: Option<f32>,
     /// Mode the last frame was drawn in, to hand the state over when the mode changes.
@@ -310,6 +323,9 @@ impl PressSync {
 const DEFAULT_BETA: f32 = 0.5;
 /// Default indentation (fraction of the span) of a fresh view.
 const DEFAULT_INDENTATION: f32 = 0.12;
+/// Pad stiffness in N/m^3: the slider range and the default.
+const PAD_STIFFNESS_RANGE: (f32, f32) = (1.0e4, 1.0e9);
+const DEFAULT_PAD_STIFFNESS: f32 = 1.0e6;
 
 impl PressTab {
     pub fn new() -> Self {
@@ -318,7 +334,6 @@ impl PressTab {
             project_root: None,
             package_set: None,
             orientation: "warp".into(),
-            branch: PressBranch::Loading,
             tiled: true,
             sheet_mm: None,
             relight: false,
@@ -328,6 +343,9 @@ impl PressTab {
             force_n: None,
             indentation: None,
             beta: DEFAULT_BETA,
+            pad: false,
+            pad_stiffness: DEFAULT_PAD_STIFFNESS,
+            tile_scale: 1.0,
             lambda: None,
             last_mode: None,
             dragging_bar: false,
@@ -346,8 +364,7 @@ impl PressTab {
 
     /// Scripts the view for the screenshot recorder: tension as a fraction of the fit range.
     #[cfg(feature = "demo")]
-    pub fn set_demo_state(&mut self, force_fraction: f32, beta: f32, branch: PressBranch) {
-        self.branch = branch;
+    pub fn set_demo_state(&mut self, force_fraction: f32, beta: f32) {
         self.control = Some(ControlMode::Force);
         self.demo_force = Some(force_fraction.clamp(0.0, 1.0));
         self.beta = beta.clamp(BETA_RANGE.0, BETA_RANGE.1);
@@ -358,7 +375,6 @@ impl PressTab {
         PressSnapshot {
             project: self.project_root.clone(),
             orientation: self.orientation.clone(),
-            branch: self.branch,
             force_n: self.force_n,
             beta: self.beta,
             lambda: self.lambda,
@@ -375,9 +391,8 @@ impl PressTab {
         self.reset_press_state();
     }
 
-    /// Default bar, tension, indentation and branch; the project and the display choices stay.
+    /// Default bar, tension and indentation; the project and the display choices stay.
     fn reset_press_state(&mut self) {
-        self.branch = PressBranch::Loading;
         self.control = None;
         self.force_n = None;
         self.indentation = None;
@@ -397,7 +412,6 @@ impl PressTab {
                 .map(|s| s.project.root.clone()),
             package_set: self.package_set.clone(),
             orientation: self.orientation.clone(),
-            branch: self.branch.name().into(),
             tiling: self.tiled,
             sheet_mm: self.sheet_mm,
             relight: self.relight,
@@ -407,6 +421,9 @@ impl PressTab {
             force_n: self.force_n,
             indentation: self.indentation,
             beta: Some(self.beta),
+            pad: self.pad,
+            pad_stiffness: Some(self.pad_stiffness),
+            tile_scale: Some(self.tile_scale),
             ..PersistedPressView::default()
         }
     }
@@ -423,7 +440,6 @@ impl PressTab {
         self.package_set = s.package_set;
         let axis = usize::from(s.orientation == "weft");
         self.orientation = s.orientation;
-        self.branch = PressBranch::from_name(&s.branch);
         self.tiled = s.tiling;
         self.sheet_mm = s
             .sheet_mm
@@ -450,6 +466,17 @@ impl PressTab {
             .filter(|b| b.is_finite())
             .unwrap_or(DEFAULT_BETA);
         self.beta = beta.clamp(BETA_RANGE.0, BETA_RANGE.1);
+        self.pad = s.pad;
+        self.pad_stiffness = s
+            .pad_stiffness
+            .filter(|k| k.is_finite())
+            .unwrap_or(DEFAULT_PAD_STIFFNESS)
+            .clamp(PAD_STIFFNESS_RANGE.0, PAD_STIFFNESS_RANGE.1);
+        self.tile_scale = s
+            .tile_scale
+            .filter(|scale| scale.is_finite())
+            .unwrap_or(1.0)
+            .clamp(TILE_SCALE_RANGE.0, TILE_SCALE_RANGE.1);
     }
 
     pub fn ui(
@@ -535,6 +562,7 @@ impl PressTab {
         if actions.reset {
             self.reset_press_state();
             self.sheet_mm = None;
+            self.tile_scale = 1.0;
             out.bar_changed = true;
             out.sheet_size = package
                 .as_ref()
@@ -656,13 +684,15 @@ impl PressTab {
                         for candidate in sets {
                             let current = set.is_some_and(|s| s.id == candidate.id);
                             if ui.selectable_label(current, candidate.label).clicked() {
-                                self.package_set = Some(candidate.id.to_owned());
+                                // The newest set is the default, so a newer one is picked up later.
+                                let newest = sets.first().is_some_and(|s| s.id == candidate.id);
+                                self.package_set = (!newest).then(|| candidate.id.to_owned());
                                 actions.changed = true;
                             }
                         }
                     })
                     .response
-                    .on_hover_text("Package generation: v3 is the current format, v2 is read for older projects");
+                    .on_hover_text("Processed is the current output; v3 and v2 are older packages");
             }
             ui.separator();
             if let Some(set) = set {
@@ -680,21 +710,17 @@ impl PressTab {
             ui.separator();
             ui.label("Texture");
             let tiled_now = variant.is_some_and(|v| v.tiled);
-            let (tiled_ok, untiled_ok) = variant.map_or((false, false), |v| {
-                (v.tiled_available, v.untiled_available)
-            });
+            let (tiled_ok, untiled_ok) =
+                variant.map_or((false, false), |v| (v.tiled_available, v.untiled_available));
             let tiled_button = ui.add_enabled(
                 tiled_ok,
                 egui::Button::selectable(tiled_ok && tiled_now, "Tiled"),
             );
             let tiled_button = if tiled_ok {
-                tiled_button.on_hover_text(
-                    "Seamless periodic texture (findTile), repeated over the sheet",
-                )
+                tiled_button.on_hover_text("Repeat the seamless tile over the sheet")
             } else {
-                tiled_button.on_disabled_hover_text(
-                    "No tiled package for this orientation (build one without --no-tiling)",
-                )
+                tiled_button
+                    .on_disabled_hover_text("No tiled data for this orientation (see report.json)")
             };
             if tiled_button.clicked() {
                 self.tiled = true;
@@ -704,14 +730,24 @@ impl PressTab {
                 egui::Button::selectable(untiled_ok && !tiled_now, "Untiled"),
             );
             let untiled_button = if untiled_ok {
-                untiled_button.on_hover_text("The registered atlas as measured, drawn once")
+                untiled_button.on_hover_text("Draw the registered atlas once")
             } else {
-                untiled_button.on_disabled_hover_text(
-                    "No untiled package for this orientation (build one with --untiled-out)",
-                )
+                untiled_button.on_disabled_hover_text("No untiled data for this orientation")
             };
             if untiled_button.clicked() {
                 self.tiled = false;
+            }
+            if tiled_ok && tiled_now {
+                ui.add(
+                    egui::Slider::new(
+                        &mut self.tile_scale,
+                        TILE_SCALE_RANGE.0..=TILE_SCALE_RANGE.1,
+                    )
+                    .logarithmic(true)
+                    .fixed_decimals(2)
+                    .prefix("tile × "),
+                )
+                .on_hover_text("Tile size relative to the measured one");
             }
             ui.separator();
             let photometric = relight_availability(package);
@@ -721,9 +757,7 @@ impl PressTab {
                 egui::Button::selectable(relight_ok && self.relight, "Relight"),
             );
             let relight_button = match photometric {
-                Some(Ok(_)) => relight_button.on_hover_text(
-                    "Shade the photometric albedo and normals with a movable light",
-                ),
+                Some(Ok(_)) => relight_button.on_hover_text("Shade with a movable light"),
                 Some(Err(reason)) => relight_button.on_disabled_hover_text(reason),
                 None => relight_button.on_disabled_hover_text("No package for this orientation"),
             };
@@ -742,7 +776,7 @@ impl PressTab {
             ui.separator();
             if ui
                 .button("Reset")
-                .on_hover_text("Default press state; also looks for new or rebuilt packages")
+                .on_hover_text("Reset the controls and rescan the project")
                 .clicked()
             {
                 actions.reset = true;
@@ -750,7 +784,7 @@ impl PressTab {
             }
             if ui
                 .button("+ View")
-                .on_hover_text("Open another Press View for side-by-side comparison")
+                .on_hover_text("Open another Press View")
                 .clicked()
             {
                 out.add_view = true;
@@ -772,13 +806,11 @@ impl PressTab {
         force_lock: Option<ForceLock>,
         out: &mut PressUiOutput,
     ) {
-        let branch = if package.stretch_range(self.branch).is_some() {
-            self.branch
+        // Loading drives the force and indentation; release alone is used when it is all there is.
+        let branch = if package.stretch_range(PressBranch::Loading).is_some() {
+            PressBranch::Loading
         } else {
-            match self.branch {
-                PressBranch::Loading => PressBranch::Release,
-                PressBranch::Release => PressBranch::Loading,
-            }
+            PressBranch::Release
         };
         let Some((_, lambda_max)) = package.stretch_range(branch) else {
             ui.label(format!(
@@ -802,7 +834,7 @@ impl PressTab {
             self.force_n = Some(requested);
         }
 
-        // Clamp state after switching branches or packages.
+        // Clamp state after switching packages.
         self.beta = self.beta.clamp(BETA_RANGE.0, BETA_RANGE.1);
         let max_delta = PackageGeometry::max_delta(self.beta, lambda_max);
         if let Some(fit) = fit {
@@ -872,6 +904,8 @@ impl PressTab {
             previous_lambda: self.lambda.unwrap_or(1.0),
             view: self.view,
             relight: relight_light.map(|_| self.light),
+            pad_stiffness: self.pad.then_some(self.pad_stiffness),
+            tile_scale: self.tile_scale,
         };
         let sheet_mm = self.sheet_mm.unwrap_or_else(|| measured_sheet_mm(package));
         let drag_projection = self.edge_drag.map(|drag| drag.projection(sheet_mm));
@@ -985,11 +1019,9 @@ impl PressTab {
             let force_button = if force_locked {
                 force_button.on_disabled_hover_text("Force is linked through the Sync menu")
             } else if fit.is_some() {
-                force_button.on_hover_text("Drive the press by the strip tension, through the monotone fit of the measured curve")
+                force_button.on_hover_text("Set the strip tension")
             } else {
-                force_button.on_disabled_hover_text(
-                    "This branch has no usable force curve (fewer than two distinct stretches or no tension change)",
-                )
+                force_button.on_disabled_hover_text("No usable force curve in this package")
             };
             if force_button.clicked() {
                 self.control = Some(ControlMode::Force);
@@ -999,7 +1031,7 @@ impl PressTab {
                     !force_locked,
                     egui::Button::selectable(mode == ControlMode::Indentation, "Indentation"),
                 )
-                .on_hover_text("Drive the press by how deep the bar pushes the sheet in")
+                .on_hover_text("Set the bar depth")
                 .on_disabled_hover_text("Turn off Force in the Sync menu to use indentation")
                 .clicked()
             {
@@ -1010,13 +1042,14 @@ impl PressTab {
                     if let (Some(fit), Some(force)) = (fit, self.force_n.as_mut()) {
                         let (lo, hi) = fit.range();
                         let hover = tension_hover(package);
-                        force_changed = ui.add(
-                            egui::Slider::new(force, lo.min(hi)..=hi.max(lo))
-                                .suffix(" N")
-                                .text("sheet tension (strip test)"),
-                        )
-                        .on_hover_text(hover)
-                        .changed();
+                        force_changed = ui
+                            .add(
+                                egui::Slider::new(force, lo.min(hi)..=hi.max(lo))
+                                    .suffix(" N")
+                                    .text("sheet tension (strip test)"),
+                            )
+                            .on_hover_text(hover)
+                            .changed();
                     }
                 }
                 ControlMode::Indentation => {
@@ -1030,6 +1063,37 @@ impl PressTab {
                         self.indentation = Some(percent / 100.0);
                     }
                 }
+            }
+            ui.separator();
+            if ui
+                .add(egui::Button::selectable(!self.pad || fit.is_none(), "Air"))
+                .on_hover_text("The sheet hangs free between the clamps")
+                .clicked()
+            {
+                self.pad = false;
+            }
+            let pad_button = ui
+                .add_enabled(
+                    fit.is_some(),
+                    egui::Button::selectable(self.pad && fit.is_some(), "Pad"),
+                )
+                .on_hover_text("The sheet lies on a soft pad that pushes back, without friction")
+                .on_disabled_hover_text("The pad needs a force curve");
+            if pad_button.clicked() {
+                self.pad = true;
+            }
+            if self.pad && fit.is_some() {
+                ui.add(
+                    egui::Slider::new(
+                        &mut self.pad_stiffness,
+                        PAD_STIFFNESS_RANGE.0..=PAD_STIFFNESS_RANGE.1,
+                    )
+                    .logarithmic(true)
+                    .custom_formatter(|k, _| format!("{k:.1e}"))
+                    .suffix(" N/m³")
+                    .text("pad stiffness"),
+                )
+                .on_hover_text("Pad pressure per metre of indentation");
             }
             if let Some(problem) = fit_problem {
                 let driven = if mode == ControlMode::Indentation {
@@ -1324,22 +1388,16 @@ fn delta_for_lambda(beta: f32, lambda: f32) -> f32 {
 }
 
 fn tension_hover(package: &MaterialPackage) -> String {
-    let mut text = String::from(
-        "Tension of the strip test: the load-cell reading of the whole sheet, zero at the \
-         unloaded state. It is the sheet tension that stretches the fabric to the shown state, \
-         not the force of the bar.",
-    );
+    let mut text = String::from("Load-cell tension of the strip, not the force on the bar.");
     if let Some(offset) = package.legacy_tare_n() {
         text.push_str(&format!(
-            " This is a version {} package, which stores the raw reading; the viewer set the \
-             zero to the reading at the first loading state ({offset:.2} N, the release branch \
-             uses the same zero).",
+            " This version {} package is zeroed at the first loading reading ({offset:.2} N).",
             package.version()
         ));
     }
     if let Some(w) = package.clamp_width_m().filter(|w| *w > 0.0) {
         text.push_str(&format!(
-            " Over the {:.0} mm clamp width, 1 N is {:.1} N/m.",
+            " Clamp width {:.0} mm: 1 N = {:.1} N/m.",
             w * 1000.0,
             1.0 / w
         ));
@@ -1371,6 +1429,14 @@ pub fn status_line(
             )
         },
     );
+    let bar_force = scene
+        .bar_force_n
+        .map_or_else(String::new, |f| format!(" · bar {f:.2} N"));
+    let support = if scene.solved.pad.is_some() {
+        ", on pad"
+    } else {
+        ""
+    };
     let frame = |i: Option<i64>| i.map_or_else(|| "?".to_owned(), |f| f.to_string());
     let describe_plan = |plan: &TexturePlan| {
         let clamped = if plan.clamped { " (clamped)" } else { "" };
@@ -1388,7 +1454,7 @@ pub fn status_line(
         states.push_str(&describe_plan(right));
     }
     format!(
-        "λ {:.3} · {force} · indentation {:.1} % · bar {:.0} % · {states} · {} {orientation}, {}{} (v{})",
+        "λ {:.3} · {force}{bar_force} · indentation {:.1} % · bar at {:.0} % · {states} · {} {orientation}, {}{}{support} (v{})",
         g.lambda,
         g.delta * 100.0,
         g.beta * 100.0,
@@ -1649,7 +1715,6 @@ mod tests {
             let va = views.get_mut(a).unwrap();
             va.project_root = Some(PathBuf::from("/projects/one"));
             va.orientation = "weft".into();
-            va.branch = PressBranch::Release;
             va.force_n = Some(7.5);
             va.beta = 0.15;
             va.tiled = false;
@@ -1662,10 +1727,7 @@ mod tests {
         );
         let sa = views.get(a).unwrap().snapshot();
         assert_eq!(sa.project, Some(PathBuf::from("/projects/one")));
-        assert_eq!(
-            (sa.orientation.as_str(), sa.branch),
-            ("weft", PressBranch::Release)
-        );
+        assert_eq!(sa.orientation, "weft");
         assert_eq!((sa.force_n, sa.beta, sa.tiled), (Some(7.5), 0.15, false));
         assert!(views.get(b).unwrap().snapshot().tiled);
     }
@@ -1708,7 +1770,6 @@ mod tests {
         {
             let va = views.get_mut(a).unwrap();
             va.orientation = "warp".into();
-            va.branch = PressBranch::Release;
             va.tiled = false;
             va.sheet_mm = Some([12.5, 8.0]);
             va.relight = true;
@@ -1767,7 +1828,6 @@ mod tests {
         view.restore(old, &[]);
         let s = view.snapshot();
         assert_eq!(s.orientation, "weft");
-        assert_eq!(s.branch, PressBranch::Release);
         assert_eq!(s.control, Some(ControlMode::Indentation));
         assert_eq!(s.force_n, Some(3.0));
         assert!(
@@ -1868,7 +1928,7 @@ mod tests {
     }
 
     #[test]
-    fn branch_switches_keep_force_and_indentation_inside_the_new_range() {
+    fn out_of_range_force_and_indentation_are_clamped() {
         let slots = vec![demo_slot()];
         let mut store = PackageStore::default();
         let mut view = PressTab::new();
@@ -1879,13 +1939,11 @@ mod tests {
         let loading = package.force_fit(PressBranch::Loading).unwrap().range();
         view.force_n = Some(loading.1 + 100.0);
         view.indentation = Some(10.0);
-        view.branch = PressBranch::Release;
         settle(&mut view, &slots, &mut store);
-        let release = package.force_fit(PressBranch::Release).unwrap().range();
         let force = view.force_n.unwrap();
         assert!(
-            force <= release.1 + 1.0e-4 && force >= release.0 - 1.0e-4,
-            "{force} not in {release:?}"
+            force <= loading.1 + 1.0e-4 && force >= loading.0 - 1.0e-4,
+            "{force} not in {loading:?}"
         );
         assert!(
             view.indentation.unwrap() < 1.0,
@@ -1981,11 +2039,8 @@ mod tests {
     fn the_tension_hover_only_claims_a_tare_the_package_carries() {
         let v3 = MaterialPackage::load(&demo_project().join("material_package_v3/warp")).unwrap();
         let hover = tension_hover(&v3);
-        assert!(
-            hover.contains("zero at the unloaded state") && !hover.contains("raw"),
-            "{hover}"
-        );
-        assert!(hover.contains("202 mm clamp width"), "{hover}");
+        assert!(!hover.contains("zeroed"), "{hover}");
+        assert!(hover.contains("Clamp width 202 mm"), "{hover}");
 
         let dir = std::env::temp_dir().join(format!("press_tab_v2_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2053,6 +2108,8 @@ mod tests {
             previous_lambda: 1.0,
             view: ViewMode::Top,
             relight: Some(Light::default()),
+            pad_stiffness: None,
+            tile_scale: 1.0,
         };
         let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0));
         let [pull, across] = measured_sheet_mm(&package);
@@ -2068,13 +2125,17 @@ mod tests {
         assert_eq!(Some(albedo), right.albedo);
         assert_eq!(Some(normal), right.normal);
 
-        let [left, right] = &resized.cloth.quads;
+        let [left, right] = &resized.cloth.quads[..] else {
+            panic!("a sheet in air has two planes");
+        };
         assert_eq!(left.uv[1], right.uv[0]);
         assert_eq!(left.uv[3], right.uv[2]);
         let repeats_across = (left.uv[2][0] - left.uv[0][0]).abs();
         let repeats_along = (right.uv[1][1] - left.uv[0][1]).abs();
-        assert!((repeats_across - across / 9.12).abs() < 1e-5);
-        assert!((repeats_along - pull * 0.5 / 2.70).abs() < 1e-5);
+        // The repeat comes from the package's own tile, 152 x 45 px at 0.06 mm per pixel.
+        let tile_mm = package.texture_px().map(|px| px as f32 * 0.06);
+        assert!((repeats_across - across / tile_mm[0]).abs() < 1e-5);
+        assert!((repeats_along - pull * 0.5 / tile_mm[1]).abs() < 1e-5);
         assert!((resized.projection.scale() - native.projection.scale() * 0.5).abs() < 1e-4);
         assert!(
             (left.pos[2].y
@@ -2097,6 +2158,8 @@ mod tests {
             previous_lambda: 1.0,
             view: ViewMode::Oblique,
             relight: None,
+            pad_stiffness: None,
+            tile_scale: 1.0,
         };
         let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0));
         let scene = build_scene(&package, &request, canvas).unwrap();
@@ -2113,7 +2176,8 @@ mod tests {
             "\u{3bb} 1.",
             "(fit)",
             "indentation 10.0 %",
-            "bar 50 %",
+            "bar at 50 %",
+            " · bar 0.",
             "states ",
             "@ t=",
             "v3 warp, untiled",
@@ -2324,6 +2388,8 @@ mod tests {
                                 previous_lambda: 1.0,
                                 view: ViewMode::Oblique,
                                 relight: None,
+                                pad_stiffness: None,
+                                tile_scale: 1.0,
                             };
                             build_scene(&package, &request, canvas).unwrap();
                             checked += 1;

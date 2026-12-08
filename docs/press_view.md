@@ -18,6 +18,7 @@ measurements or lighting side by side. You can open one project or a folder cont
 | --- | --- |
 | Project / Package / Orientation | select the measurement; Package appears only when several generations exist |
 | Tiled / Untiled | repeat the tile, or draw the registered atlas once |
+| tile × | tile size relative to the measured one (0.25–4), for tiled textures |
 | Relight | shade the albedo and normals; requires photometric layers |
 | Oblique / Top | 30-degree oblique view or plan view |
 | Reset | reset controls and rescan packages |
@@ -28,6 +29,10 @@ Disabled controls explain why on hover. Load failures appear in yellow; **Rescan
 Choose **Force** to drive the slider by strip tension in N, or **Indentation** for bar depth as a
 percentage of clamp span. Force is the load-cell reading, not the bar's force. An unreliable
 force fit defaults to Indentation; see [Force and indentation](#force-and-indentation).
+
+Choose **Air** for a sheet that hangs free between the clamps, or **Pad** for a sheet lying on a
+soft pad, and set the pad stiffness in N/m³. The pad needs a force curve. See
+[Sheet on a pad](#sheet-on-a-pad).
 
 Drag an outer cloth edge to resize the sheet. The left and right edges change the clamp span,
 and the top and bottom edges change the width across the pull. **Reset** restores the source
@@ -40,7 +45,7 @@ from screen right.
 Light defaults: azimuth 135°, elevation 45°, intensity 1, ambient 0.1. Intensity ranges from 0–4,
 ambient from 0–1.
 
-The status line shows stretch `λ`, tension `F`, bar depth and position, and the two source frame
+The status line shows stretch `λ`, tension `F`, the force on the bar, bar depth and position, and the two source frame
 IDs and blend weight `t` for each available branch. `(fit)` means the force came from the fit; `F n/a` means no fit.
 Stretches outside the data range use the nearest state and are marked clamped.
 
@@ -96,6 +101,29 @@ v_bar = hypot(beta, delta) / lambda
 
 `v_bar` is the material coordinate at the bar, keeping the texture continuous across it.
 
+### Sheet on a pad
+
+The pad is a frictionless Winkler foundation: it pushes back with pressure `K w` for an
+indentation `w` and takes no shear. With line tension `N` (measured tension over the clamp
+width), each side of the bar follows
+
+```
+w(y) = delta * sinh(y / ell) / sinh(b / ell),   ell = sqrt(N / K)
+```
+
+where `y` runs from the clamp and `b` is that side's length. The stretch is the arc length of
+this curve over the span, and the texture follows the arc length. A soft pad (large `ell`) gives
+the two planes of the sheet in air; a stiff pad gives a short dent around the bar. Force control
+keeps the stretch of the tension and solves the depth; indentation control keeps the depth and
+solves the stretch, limited to the measured range.
+
+The force on the bar is `N W (delta / ell) (coth(b1 / ell) + coth(b2 / ell))` for sheet width
+`W`. It uses small slopes, so for deep dents it differs from the air value
+`N W delta (1 / l1 + 1 / l2)` even on a very soft pad. The sheet is drawn as 24 flat pieces per
+side, with the light direction interpolated along each piece.
+
+The pad has no curved self-shadowing and no bar radius.
+
 ### Mapping the atlas onto the sheet
 
 For `active_grid_axis: vertical`, pull = atlas row `v` and across = `1 - u`. This rotates the
@@ -103,9 +131,9 @@ image 90° counter-clockwise, preserving handedness. For `horizontal`, pull = co
 across = row, with no rotation.
 
 The interactive sheet starts at the source atlas dimensions, using 0.06 mm/pixel. Tiled
-lookup uses `(material_uv - origin_uv) / period_uv`, wrapped per fragment. The period stays
-9.12 × 2.70 mm in the source texture axes as the sheet changes size. These axes rotate with
-the texture in a vertical pull. Untiled lookup fits the registered atlas to the sheet and
+lookup uses `(material_uv - origin_uv) / period_uv`, wrapped per fragment. The period keeps the
+package's tile size in millimetres (`period_px` × 0.06) in the source texture axes as the sheet
+changes size. These axes rotate with the texture in a vertical pull. Untiled lookup fits the registered atlas to the sheet and
 clamps to its edges.
 
 `Projection` handles drawing and bar dragging. Pull is screen x, across is screen y in plan
@@ -213,6 +241,8 @@ cargo run --release -p fabric-viewer --example press_snapshot -- <project> [opti
 | `--intensity X` | `1` | |
 | `--ambient X` | `0.1` | |
 | `--view oblique\|top` | `oblique` | |
+| `--pad N` | off | lay the sheet on a pad of stiffness `N` in N/m³ (needs a force fit) |
+| `--tile-scale X` | `1` | factor on the tile size of tiled textures |
 | `--gpu` | off | render with the GPU shaders on an offscreen target; error if no adapter |
 | `-h`, `--help` | | usage |
 
@@ -247,9 +277,8 @@ Enable "Restore dock layout on launch" to restore them at startup. `PersistedPre
 | Field | Meaning |
 | --- | --- |
 | `project` | source path of the project, matched against the open projects on restore |
-| `package_set` | `v3`, `v2`, or none (newest) |
+| `package_set` | an older set chosen in the Package list (`v3`, `v2`), or none for the newest |
 | `orientation` | measurement orientation |
-| `branch` | force/indentation reference carried over from older views. New views use loading by default |
 | `tiling` | Tiled requested |
 | `sheet_mm` | clamp span and across-sheet width in mm, or none for the source atlas dimensions |
 | `relight`, `light` | toggle and the light (azimuth, elevation, intensity, ambient) |
@@ -257,7 +286,10 @@ Enable "Restore dock layout on launch" to restore them at startup. `PersistedPre
 | `control` | `Force`, `Indentation`, or none (automatic: Force when the fit is reliable) |
 | `force_n` | tension in N (not clamped to zero) |
 | `indentation`, `beta` | fractions of the clamp span |
+| `pad`, `pad_stiffness` | sheet on a pad, and the pad stiffness in N/m³ |
+| `tile_scale` | factor on the tile size |
 
-Packages and textures are reloaded from the project. Older settings are converted: `manual_indentation: true` selects the Indentation control, and `position_mm` /
+Packages and textures are reloaded from the project. Older settings are converted: a saved `branch`
+is ignored (loading always drives the force and indentation), `manual_indentation: true` selects the Indentation control, and `position_mm` /
 `depth_mm` (once measured in a fictitious 200 mm span) become fractions of the span. A `.fvproj` of
 format version 2 or lower with a single `press_view` becomes one view.

@@ -4,6 +4,12 @@
 
 - Tracker setup repairs the cuDNN sublibrary mismatch on hosts with a system-wide cuDNN.
 - Local processing needs no config file: `server/fabsim-track setup`, then `process <project>`.
+- Press View takes the tile repeat from the package instead of the demo fabric's 9.12 × 2.70 mm,
+  which distorted every other tiled texture.
+- Press View no longer restores a saved loading/release choice; loading drives the controls.
+- Press View can lay the sheet on a soft pad of adjustable stiffness, which curves the sheet
+  around the bar. The status line shows the force on the bar.
+- Press View has a tile size control for tiled textures.
 
 ## [0.4.2] - 2026-11-30
 
