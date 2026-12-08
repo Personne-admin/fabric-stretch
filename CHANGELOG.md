@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.3] - 2026-12-08
 
 - Tracker setup repairs the cuDNN sublibrary mismatch on hosts with a system-wide cuDNN.
 - Local processing needs no config file: `server/fabsim-track setup`, then `process <project>`.
